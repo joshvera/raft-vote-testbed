@@ -1,0 +1,14 @@
+[package]
+name = "raft-driver"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Drives the raft crate from specs/raft_vote.spock."
+
+[dependencies]
+raft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+harness.workspace = true

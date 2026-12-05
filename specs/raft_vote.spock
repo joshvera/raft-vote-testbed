@@ -1,0 +1,185 @@
+// Raft leader election with the vote rules of etcd-raft (raft.go, Step on MsgVote, and
+// raftLog.isUpToDate), written so a test names which message each step delivers.
+//
+// A server grants a vote in its current term when
+//
+//   canVote:    r.Vote == m.From || (r.Vote == None && r.lead == None)
+//   isUpToDate: m.LogTerm > lastTerm || (m.LogTerm == lastTerm && m.Index >= lastIndex)
+//
+// (etcd's third canVote disjunct is for pre-vote, which this model leaves out). Each is one
+// `require`, a decision of several conditions joined by `||`. A message with a higher term
+// first moves the server to that term as a follower with no vote and no leader
+// (becomeFollower), a step of its own here, so a refused vote changes nothing.
+//
+// Log replication is reduced to what elections read: a leader appends entries of its term,
+// and a follower it reaches adopts its whole log.
+
+type Server;
+
+const QUORUMS: Set<Set<Server>>;
+
+const MAX_TERM: Int;
+
+const MAX_LOG: Int;
+
+type Term = 0..=MAX_TERM;
+
+type Role =
+    | Follower
+    | Candidate
+    | Leader;
+
+// A RequestVote: the candidate, its term, and its last entry's term and index.
+struct VoteReq { from: Server, term: Term, last_term: Term, last_index: Int }
+
+// A granted vote.
+struct Granted { from: Server, to: Server, term: Term }
+
+struct State {
+    term: Map<Server, Term>,
+    vote: Map<Server, Option<Server>>,
+    lead: Map<Server, Option<Server>>,
+    role: Map<Server, Role>,
+    // Each entry is the term it was created in.
+    log: Map<Server, Seq<Term>>,
+    requests: Set<VoteReq>,
+    granted: Set<Granted>,
+}
+
+fn last_term(log: Seq<Term>) -> Int {
+    if log.is_empty() { 0 } else { log[log.len() - 1] }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            term: { s -> 0 for s: Server },
+            vote: { s -> None for s: Server },
+            lead: { s -> None for s: Server },
+            role: { s -> Follower for s: Server },
+            log: { s -> [] for s: Server },
+            requests: {},
+            granted: {},
+        }
+    }
+
+    // An election timeout: become a candidate in the next term, vote for yourself, and ask
+    // everyone for a vote.
+    action campaign(self, i: Server) -> State {
+        require self.role[i] != Leader;
+        require self.term[i] < MAX_TERM;
+        let t = self.term[i] + 1;
+        let m = VoteReq {
+            from: i,
+            term: t,
+            last_term: last_term(self.log[i]),
+            last_index: self.log[i].len(),
+        };
+        Self {
+            ..self,
+            term: self.term.update(i, t),
+            role: self.role.update(i, Candidate),
+            vote: self.vote.update(i, Some(i)),
+            lead: self.lead.update(i, None),
+            requests: self.requests | {m},
+        }
+    }
+
+    // A vote request from a later term: become a follower in it, with no vote and no leader.
+    action observe_term(self, i: Server, m: VoteReq) -> State {
+        require m in self.requests;
+        require m.term > self.term[i];
+        Self {
+            ..self,
+            term: self.term.update(i, m.term),
+            role: self.role.update(i, Follower),
+            vote: self.vote.update(i, None),
+            lead: self.lead.update(i, None),
+        }
+    }
+
+    // etcd-raft's vote rule, in the server's current term.
+    action grant_vote(self, i: Server, m: VoteReq) -> State {
+        require m in self.requests;
+        require m.from != i;
+        require m.term == self.term[i];
+        require self.vote[i] == Some(m.from) || (self.vote[i] == None && self.lead[i] == None);
+        require m.last_term > last_term(self.log[i])
+            || (m.last_term == last_term(self.log[i]) && m.last_index >= self.log[i].len());
+        Self {
+            ..self,
+            vote: self.vote.update(i, Some(m.from)),
+            granted: self.granted | {Granted { from: i, to: m.from, term: m.term }},
+        }
+    }
+
+    // A candidate with votes from a quorum in its term becomes leader.
+    action become_leader(self, i: Server) -> State {
+        require self.role[i] == Candidate;
+        require any q in QUORUMS {
+            all s in q { s == i || Granted { from: s, to: i, term: self.term[i] } in self.granted }
+        };
+        Self { ..self, role: self.role.update(i, Leader), lead: self.lead.update(i, Some(i)) }
+    }
+
+    // A client request: the leader appends an entry of its term.
+    action client_request(self, i: Server) -> State {
+        require self.role[i] == Leader;
+        require self.log[i].len() < MAX_LOG;
+        Self { ..self, log: self.log.update(i, self.log[i].push(self.term[i])) }
+    }
+
+    // The leader's AppendEntries reaches server i, which adopts the leader of that term and
+    // its log. Delivery is immediate: elections only read what it leaves behind.
+    action replicate(self, l: Server, i: Server) -> State {
+        require self.role[l] == Leader;
+        require l != i;
+        require self.term[l] >= self.term[i];
+        Self {
+            ..self,
+            term: self.term.update(i, self.term[l]),
+            role: self.role.update(i, Follower),
+            vote: self.vote.update(i, if self.term[l] > self.term[i] { None } else { self.vote[i] }),
+            lead: self.lead.update(i, Some(l)),
+            log: self.log.update(i, self.log[l]),
+        }
+    }
+
+    action next(self) -> State {
+        any i: Server {
+            any {
+                self.campaign(i),
+                self.become_leader(i),
+                self.client_request(i),
+                any m in self.requests { any { self.observe_term(i, m), self.grant_vote(i, m) } },
+                any l: Server { self.replicate(l, i) },
+            }
+        }
+    }
+
+    // At most one leader per term.
+    fn election_safety(self) -> Bool {
+        all a: Server, b: Server {
+            (self.role[a] == Leader && self.role[b] == Leader && self.term[a] == self.term[b])
+                ==> a == b
+        }
+    }
+
+    // A server votes for at most one candidate per term.
+    fn one_vote_per_term(self) -> Bool {
+        all g in self.granted, h in self.granted {
+            (g.from == h.from && g.term == h.term) ==> g.to == h.to
+        }
+    }
+}
+
+model three {
+    type Server = {s1, s2, s3};
+    const QUORUMS = {{s1, s2}, {s1, s3}, {s2, s3}};
+    const MAX_TERM = 3;
+    const MAX_LOG = 2;
+    init = State::init;
+    next = State::next;
+    invariants = [State::election_safety, State::one_vote_per_term];
+    deadlock = false;
+}

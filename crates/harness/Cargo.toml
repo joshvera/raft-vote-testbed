@@ -1,0 +1,10 @@
+[package]
+name = "harness"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Runs model-generated behaviors against a driver and checks what it observed with `spock trace`."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

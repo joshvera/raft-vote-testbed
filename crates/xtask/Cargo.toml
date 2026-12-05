@@ -1,0 +1,7 @@
+[package]
+name = "xtask"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+description = "`cargo xtask mutants`: seeds known Raft election bugs and reports which the replay test catches."

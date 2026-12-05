@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/raft", "crates/harness", "crates/driver", "crates/xtask"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+raft = { path = "crates/raft" }
+harness = { path = "crates/harness" }
