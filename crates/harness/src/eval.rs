@@ -228,6 +228,10 @@ fn replay_with<T: Target>(
             signature: why.chars().take(300).collect(),
             at: 0,
         },
+        // The driver could not run a step: says nothing of the implementation.
+        Ok(Ok(Verdict::Unsupported(why))) => Outcome::Error {
+            message: format!("unsupported: {why}"),
+        },
         Ok(Err(message)) => Outcome::Error { message },
         Err(p) => panic_outcome(p),
     }
