@@ -62,12 +62,12 @@ impl Action {
     /// The arguments as a trace line's `args`.
     pub fn args(&self) -> serde_json::Value {
         match self {
-            Action::Campaign { i } => serde_json::Value::Array(vec![serde_json::to_value(i).expect("an argument is JSON")]),
-            Action::ObserveTerm { i, m } => serde_json::Value::Array(vec![serde_json::to_value(i).expect("an argument is JSON"), serde_json::to_value(m).expect("an argument is JSON")]),
-            Action::GrantVote { i, m } => serde_json::Value::Array(vec![serde_json::to_value(i).expect("an argument is JSON"), serde_json::to_value(m).expect("an argument is JSON")]),
-            Action::BecomeLeader { i } => serde_json::Value::Array(vec![serde_json::to_value(i).expect("an argument is JSON")]),
-            Action::ClientRequest { i } => serde_json::Value::Array(vec![serde_json::to_value(i).expect("an argument is JSON")]),
-            Action::Replicate { l, i } => serde_json::Value::Array(vec![serde_json::to_value(l).expect("an argument is JSON"), serde_json::to_value(i).expect("an argument is JSON")]),
+            Action::Campaign { i: a0 } => serde_json::Value::Array(vec![serde_json::to_value(a0).expect("an argument is JSON")]),
+            Action::ObserveTerm { i: a0, m: a1 } => serde_json::Value::Array(vec![serde_json::to_value(a0).expect("an argument is JSON"), serde_json::to_value(a1).expect("an argument is JSON")]),
+            Action::GrantVote { i: a0, m: a1 } => serde_json::Value::Array(vec![serde_json::to_value(a0).expect("an argument is JSON"), serde_json::to_value(a1).expect("an argument is JSON")]),
+            Action::BecomeLeader { i: a0 } => serde_json::Value::Array(vec![serde_json::to_value(a0).expect("an argument is JSON")]),
+            Action::ClientRequest { i: a0 } => serde_json::Value::Array(vec![serde_json::to_value(a0).expect("an argument is JSON")]),
+            Action::Replicate { l: a0, i: a1 } => serde_json::Value::Array(vec![serde_json::to_value(a0).expect("an argument is JSON"), serde_json::to_value(a1).expect("an argument is JSON")]),
         }
     }
 
@@ -116,39 +116,84 @@ const INPUTS: &str = r#"[["State::campaign",[["s1","s2","s3"]]],["State::become_
 /// Step actions `Action::all()` leaves out, and why.
 pub const OMITTED: &[(&str, &str)] = &[("State::observe_term", "an Int argument has no finite list of values"), ("State::grant_vote", "an Int argument has no finite list of values")];
 
+/// What a driver did with a step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// The system took the step, and its effects show in `observe` now.
+    Took,
+    /// The system refused the step and changed nothing. The reason is for people only:
+    /// nothing reads it to decide a verdict.
+    Refused(String),
+    /// The driver can't give this step to the system. The run is skipped and counted,
+    /// not judged.
+    Unsupported(String),
+}
+
+/// The driver itself failed: a bug in the test or its setup, never a verdict on the
+/// system. It aborts the run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverError(pub String);
+
+impl std::fmt::Display for DriverError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DriverError {}
+
+impl From<String> for DriverError {
+    fn from(why: String) -> Self {
+        DriverError(why)
+    }
+}
+
+impl From<&str> for DriverError {
+    fn from(why: &str) -> Self {
+        DriverError(why.to_string())
+    }
+}
+
 /// What a test implements to drive the system under test from a model's behaviors: build
 /// it in an initial state, take each step of `next`, and read its state back through the
 /// implementation's own API. Adding an action to the model breaks the build until it's here.
+///
+/// A step method returns once the step is done: `Took` means its effects show in `observe`
+/// already, so a driver for an asynchronous system waits inside the method. An `Err` is the
+/// driver's failure and aborts the run; a refusal by the system is `Ok(Applied::Refused)`.
 pub trait Driver: Sized {
-    type Error: std::fmt::Display;
     /// A fresh system in `state`, an initial state of the model.
-    fn init(state: &State) -> Result<Self, Self::Error>;
+    fn init(state: &State) -> Result<Self, DriverError>;
     /// Take a step of `State::campaign`.
-    fn campaign(&mut self, i: Server) -> Result<(), Self::Error>;
+    fn campaign(&mut self, i: Server) -> Result<Applied, DriverError>;
     /// Take a step of `State::observe_term`.
-    fn observe_term(&mut self, i: Server, m: VoteReq) -> Result<(), Self::Error>;
+    fn observe_term(&mut self, i: Server, m: VoteReq) -> Result<Applied, DriverError>;
     /// Take a step of `State::grant_vote`.
-    fn grant_vote(&mut self, i: Server, m: VoteReq) -> Result<(), Self::Error>;
+    fn grant_vote(&mut self, i: Server, m: VoteReq) -> Result<Applied, DriverError>;
     /// Take a step of `State::become_leader`.
-    fn become_leader(&mut self, i: Server) -> Result<(), Self::Error>;
+    fn become_leader(&mut self, i: Server) -> Result<Applied, DriverError>;
     /// Take a step of `State::client_request`.
-    fn client_request(&mut self, i: Server) -> Result<(), Self::Error>;
+    fn client_request(&mut self, i: Server) -> Result<Applied, DriverError>;
     /// Take a step of `State::replicate`.
-    fn replicate(&mut self, l: Server, i: Server) -> Result<(), Self::Error>;
+    fn replicate(&mut self, l: Server, i: Server) -> Result<Applied, DriverError>;
     /// The implementation's state now, read through its own API, never computed from the
     /// model.
-    fn observe(&self) -> Observation;
+    fn observe(&self) -> Result<Observation, DriverError>;
+    /// Tear the system down after a run (servers, timers), if it holds any.
+    fn close(self) -> Result<(), DriverError> {
+        Ok(())
+    }
 }
 
 /// Take `action`'s step on `driver`.
-pub fn dispatch<D: Driver>(driver: &mut D, action: &Action) -> Result<(), D::Error> {
+pub fn dispatch<D: Driver>(driver: &mut D, action: &Action) -> Result<Applied, DriverError> {
     match action.clone() {
-        Action::Campaign { i } => driver.campaign(i),
-        Action::ObserveTerm { i, m } => driver.observe_term(i, m),
-        Action::GrantVote { i, m } => driver.grant_vote(i, m),
-        Action::BecomeLeader { i } => driver.become_leader(i),
-        Action::ClientRequest { i } => driver.client_request(i),
-        Action::Replicate { l, i } => driver.replicate(l, i),
+        Action::Campaign { i: a0 } => driver.campaign(a0),
+        Action::ObserveTerm { i: a0, m: a1 } => driver.observe_term(a0, a1),
+        Action::GrantVote { i: a0, m: a1 } => driver.grant_vote(a0, a1),
+        Action::BecomeLeader { i: a0 } => driver.become_leader(a0),
+        Action::ClientRequest { i: a0 } => driver.client_request(a0),
+        Action::Replicate { l: a0, i: a1 } => driver.replicate(a0, a1),
     }
 }
 

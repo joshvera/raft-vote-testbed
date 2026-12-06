@@ -11,7 +11,22 @@ pub mod generated;
 
 use std::collections::BTreeSet;
 
-use generated::{Granted, Observation, Role, Server, State, VoteReq};
+use generated::{Applied, DriverError, Granted, Observation, Role, Server, State, VoteReq};
+
+/// A node's answer as a step's: an `Err` from the `raft` crate is the node refusing.
+fn answer<T, E: std::fmt::Debug>(who: &Server, r: Result<T, E>) -> Result<T, Applied> {
+    r.map_err(|e| Applied::Refused(format!("{who:?}: {e:?}")))
+}
+
+/// Returns the refusal from a step, or goes on with the value.
+macro_rules! took {
+    ($e:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(refused) => return Ok(refused),
+        }
+    };
+}
 
 pub const MAX_TERM: i64 = 3;
 pub const MAX_LOG: usize = 2;
@@ -25,16 +40,20 @@ pub struct Cluster {
 }
 
 impl Cluster {
-    fn node(&mut self, s: &Server) -> Result<&mut raft::Node<Server>, String> {
+    /// A node the model names; any other is the driver's error.
+    fn node(&mut self, s: &Server) -> Result<&mut raft::Node<Server>, DriverError> {
         self.nodes
             .iter_mut()
             .find(|n| &n.id == s)
-            .ok_or_else(|| format!("no node {s:?}"))
+            .ok_or_else(|| DriverError(format!("no node {s:?}")))
     }
 
-    fn sent(&self, m: &VoteReq) -> Result<raft::VoteRequest<Server>, String> {
+    /// The request `m` as the network delivers it, or its refusal: one never sent.
+    fn sent(&self, m: &VoteReq) -> Result<raft::VoteRequest<Server>, Applied> {
         if !self.requests.contains(m) {
-            return Err(format!("no vote request {m:?} to deliver"));
+            return Err(Applied::Refused(format!(
+                "no vote request {m:?} to deliver"
+            )));
         }
         Ok(raft::VoteRequest {
             from: m.from.clone(),
@@ -46,9 +65,7 @@ impl Cluster {
 }
 
 impl generated::Driver for Cluster {
-    type Error = String;
-
-    fn init(state: &State) -> Result<Self, String> {
+    fn init(state: &State) -> Result<Self, DriverError> {
         let ids: Vec<Server> = state.term.0.keys().cloned().collect();
         Ok(Cluster {
             nodes: ids.iter().cloned().map(raft::Node::new).collect(),
@@ -58,65 +75,61 @@ impl generated::Driver for Cluster {
         })
     }
 
-    fn campaign(&mut self, i: Server) -> Result<(), String> {
+    fn campaign(&mut self, i: Server) -> Result<Applied, DriverError> {
         let node = self.node(&i)?;
         if node.term() >= MAX_TERM {
-            return Err(format!("{i:?} is at the model's last term"));
+            return Ok(Applied::Refused(format!(
+                "{i:?} is at the model's last term"
+            )));
         }
-        let m = node.campaign().map_err(|e| format!("{i:?}: {e:?}"))?;
+        let m = took!(answer(&i, node.campaign()));
         self.requests.insert(VoteReq {
             from: m.from,
             term: m.term,
             last_term: m.last_term,
             last_index: m.last_index,
         });
-        Ok(())
+        Ok(Applied::Took)
     }
 
-    fn observe_term(&mut self, i: Server, m: VoteReq) -> Result<(), String> {
-        let m = self.sent(&m)?;
-        self.node(&i)?
-            .observe_term(m.term)
-            .map_err(|e| format!("{i:?}: {e:?}"))
+    fn observe_term(&mut self, i: Server, m: VoteReq) -> Result<Applied, DriverError> {
+        let m = took!(self.sent(&m));
+        took!(answer(&i, self.node(&i)?.observe_term(m.term)));
+        Ok(Applied::Took)
     }
 
-    fn grant_vote(&mut self, i: Server, m: VoteReq) -> Result<(), String> {
-        let m = self.sent(&m)?;
-        let vote = self
-            .node(&i)?
-            .handle_vote_request(&m)
-            .map_err(|e| format!("{i:?}: {e:?}"))?;
+    fn grant_vote(&mut self, i: Server, m: VoteReq) -> Result<Applied, DriverError> {
+        let m = took!(self.sent(&m));
+        let vote = took!(answer(&i, self.node(&i)?.handle_vote_request(&m)));
         self.granted.insert(vote);
-        Ok(())
+        Ok(Applied::Took)
     }
 
-    fn become_leader(&mut self, i: Server) -> Result<(), String> {
+    fn become_leader(&mut self, i: Server) -> Result<Applied, DriverError> {
         let (granted, quorums) = (self.granted.clone(), self.quorums.clone());
-        self.node(&i)?
-            .tally(&granted, &quorums)
-            .map_err(|e| format!("{i:?}: {e:?}"))
+        took!(answer(&i, self.node(&i)?.tally(&granted, &quorums)));
+        Ok(Applied::Took)
     }
 
-    fn client_request(&mut self, i: Server) -> Result<(), String> {
+    fn client_request(&mut self, i: Server) -> Result<Applied, DriverError> {
         let node = self.node(&i)?;
         if node.log().len() >= MAX_LOG {
-            return Err(format!("{i:?}'s log is at the model's bound"));
+            return Ok(Applied::Refused(format!(
+                "{i:?}'s log is at the model's bound"
+            )));
         }
-        node.propose().map_err(|e| format!("{i:?}: {e:?}"))
+        took!(answer(&i, node.propose()));
+        Ok(Applied::Took)
     }
 
-    fn replicate(&mut self, l: Server, i: Server) -> Result<(), String> {
-        let m = self
-            .node(&l)?
-            .append()
-            .map_err(|e| format!("{l:?}: {e:?}"))?;
-        self.node(&i)?
-            .handle_append(&m)
-            .map_err(|e| format!("{i:?}: {e:?}"))
+    fn replicate(&mut self, l: Server, i: Server) -> Result<Applied, DriverError> {
+        let m = took!(answer(&l, self.node(&l)?.append()));
+        took!(answer(&i, self.node(&i)?.handle_append(&m)));
+        Ok(Applied::Took)
     }
 
-    fn observe(&self) -> Observation {
-        Observation {
+    fn observe(&self) -> Result<Observation, DriverError> {
+        Ok(Observation {
             term: Some(
                 self.nodes
                     .iter()
@@ -165,6 +178,6 @@ impl generated::Driver for Cluster {
                     })
                     .collect(),
             ),
-        }
+        })
     }
 }
