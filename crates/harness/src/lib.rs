@@ -341,7 +341,13 @@ pub trait Target: Clone {
 /// a match means "enabled in some state the run could be in", too weak to fail a test on. So
 /// strict mode refuses to run on a model with hidden actions, or when `spock` can't say.
 pub fn strict_allowed(spec: &Path, model: &str) -> Result<(), String> {
-    match cover(spec, model)?.hidden {
+    // The model's hidden actions don't depend on the search, so stop it at once: a model
+    // too big to search in full (or one past its types' bounds) still answers.
+    let report = check_json(spec, model, &["--cover", "actions", "--max-distinct", "1"])?;
+    let hidden = report.get("coverage").and_then(|c| c.get("hidden")).and_then(Value::as_array);
+    match hidden.map(|names| {
+        names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect::<Vec<_>>()
+    }) {
         None => Err(format!(
             "strict mode needs `spock check --cover actions` to list the model's hidden \
              actions, and {} doesn't; use a newer test-generation build",
