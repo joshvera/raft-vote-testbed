@@ -96,6 +96,8 @@ pub struct Cover {
     pub init: Value,
     pub witnesses: Vec<Witness>,
     pub unreachable: Vec<String>,
+    /// The model's hidden actions, or `None` from a `spock` too old to report them.
+    pub hidden: Option<Vec<String>>,
 }
 
 /// Runs `spock check --cover actions --json` and keeps each witness's inputs, dropping the
@@ -137,6 +139,9 @@ pub fn cover(spec: &Path, model: &str) -> Result<Cover, String> {
         init,
         witnesses,
         unreachable,
+        hidden: coverage.get("hidden").and_then(Value::as_array).map(|names| {
+            names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()
+        }),
     })
 }
 
@@ -327,6 +332,25 @@ pub trait Target: Clone {
     fn observe(&self) -> Value;
 }
 
+/// Strict mode reads a trace line that names a refused input and still matches as "the model
+/// enables this input here". That holds only when every step is observed: with hidden actions
+/// a match means "enabled in some state the run could be in", too weak to fail a test on. So
+/// strict mode refuses to run on a model with hidden actions, or when `spock` can't say.
+pub fn strict_allowed(spec: &Path, model: &str) -> Result<(), String> {
+    match cover(spec, model)?.hidden {
+        None => Err(format!(
+            "strict mode needs `spock check --cover actions` to list the model's hidden \
+             actions, and {} doesn't; use a newer test-generation build",
+            spock().display()
+        )),
+        Some(hidden) if !hidden.is_empty() => Err(format!(
+            "strict mode is exact only for fully observed runs, and model {model} hides {}",
+            hidden.join(", ")
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
 /// Replays `witness` against `target`. With `probes`, also tries the inputs `probes` gives
 /// for each state the run reaches (from its observation): one the implementation refuses is fine (the model refuses it, or
 /// the implementation is merely incomplete) as long as it changes nothing, and one it takes must be a step the model takes,
@@ -341,6 +365,9 @@ pub fn replay<T: Target>(
     strict: bool,
     seen: &mut std::collections::HashSet<String>,
 ) -> Result<Verdict, String> {
+    if strict {
+        strict_allowed(spec, model)?;
+    }
     let mut run = Run::new(&target.observe());
     let mut probe = |target: &T, run: &Run, probes: &[Input]| -> Result<Option<Verdict>, String> {
         for input in probes {
