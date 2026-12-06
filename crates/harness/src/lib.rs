@@ -141,15 +141,9 @@ pub fn cover(spec: &Path, model: &str) -> Result<Cover, String> {
         init,
         witnesses,
         unreachable,
-        hidden: coverage
-            .get("hidden")
-            .and_then(Value::as_array)
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(|n| n.as_str().map(str::to_string))
-                    .collect()
-            }),
+        hidden: coverage.get("hidden").and_then(Value::as_array).map(|names| {
+            names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()
+        }),
     })
 }
 
@@ -264,11 +258,7 @@ pub fn conditions(spec: &Path, model: &str) -> Result<(Vec<Witness>, Vec<String>
                 di + 1,
                 r + 1,
                 values,
-                if row["outcome"] == Value::Bool(true) {
-                    "+"
-                } else {
-                    "-"
-                }
+                if row["outcome"] == Value::Bool(true) { "+" } else { "-" }
             );
             if row["unreachable"] == Value::Bool(true) {
                 unreachable.push(name);
@@ -356,15 +346,9 @@ pub fn strict_allowed(spec: &Path, model: &str) -> Result<(), String> {
     // The model's hidden actions don't depend on the search, so stop it at once: a model
     // too big to search in full (or one past its types' bounds) still answers.
     let report = check_json(spec, model, &["--cover", "actions", "--max-distinct", "1"])?;
-    let hidden = report
-        .get("coverage")
-        .and_then(|c| c.get("hidden"))
-        .and_then(Value::as_array);
+    let hidden = report.get("coverage").and_then(|c| c.get("hidden")).and_then(Value::as_array);
     match hidden.map(|names| {
-        names
-            .iter()
-            .filter_map(|n| n.as_str().map(str::to_string))
-            .collect::<Vec<_>>()
+        names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect::<Vec<_>>()
     }) {
         None => Err(format!(
             "strict mode needs `spock check --cover actions` to list the model's hidden \
