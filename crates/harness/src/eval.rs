@@ -90,6 +90,10 @@ pub struct Plan {
     /// only on a machine with that many idle cores, so each walk's time is still its own.
     #[serde(default)]
     pub measure_threads: Option<usize>,
+    /// In `mutant` mode, generate each family's witnesses from the spec as it is (a wrong
+    /// model, for a spec mutant) instead of reading the clean run's.
+    #[serde(default)]
+    pub regenerate: bool,
 }
 
 impl Plan {
@@ -608,6 +612,24 @@ pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
             .filter_map(|&family| {
                 // A family the clean run couldn't generate has no witnesses to replay; its
                 // `family` record in measure says why.
+                if plan.regenerate {
+                    return match generate(s, family) {
+                        Ok(f) => {
+                            sink.emit(json!({
+                                "kind": "family",
+                                "family": family,
+                                "model": f.model,
+                                "gen_seconds": f.gen_seconds,
+                                "witnesses": f.witnesses.len(),
+                            }));
+                            Some(f)
+                        }
+                        Err(message) => {
+                            sink.emit(json!({"kind": "family", "family": family, "error": message}));
+                            None
+                        }
+                    };
+                }
                 let path = family_path(&plan.witnesses, family);
                 let text = std::fs::read_to_string(&path).ok()?;
                 Some(
