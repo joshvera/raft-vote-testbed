@@ -3,6 +3,8 @@
 //! observes the implementation's real state after each step, and `spock trace` checks the
 //! observed run against the model. Predicted states are never copied into the observation.
 
+pub mod eval;
+
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -73,7 +75,7 @@ fn which(bin: &Path) -> PathBuf {
 
 /// One step a test drives: an action's name and its arguments after `self`, as the
 /// checker's JSON writes them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Input {
     pub action: String,
     pub args: Value,
