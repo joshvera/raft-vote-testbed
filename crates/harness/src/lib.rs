@@ -3,6 +3,8 @@
 //! observes the implementation's real state after each step, and `spock trace` checks the
 //! observed run against the model. Predicted states are never copied into the observation.
 
+pub mod eval;
+
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -73,7 +75,7 @@ fn which(bin: &Path) -> PathBuf {
 
 /// One step a test drives: an action's name and its arguments after `self`, as the
 /// checker's JSON writes them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Input {
     pub action: String,
     pub args: Value,
@@ -139,9 +141,15 @@ pub fn cover(spec: &Path, model: &str) -> Result<Cover, String> {
         init,
         witnesses,
         unreachable,
-        hidden: coverage.get("hidden").and_then(Value::as_array).map(|names| {
-            names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()
-        }),
+        hidden: coverage
+            .get("hidden")
+            .and_then(Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|n| n.as_str().map(str::to_string))
+                    .collect()
+            }),
     })
 }
 
@@ -256,7 +264,11 @@ pub fn conditions(spec: &Path, model: &str) -> Result<(Vec<Witness>, Vec<String>
                 di + 1,
                 r + 1,
                 values,
-                if row["outcome"] == Value::Bool(true) { "+" } else { "-" }
+                if row["outcome"] == Value::Bool(true) {
+                    "+"
+                } else {
+                    "-"
+                }
             );
             if row["unreachable"] == Value::Bool(true) {
                 unreachable.push(name);
@@ -344,9 +356,15 @@ pub fn strict_allowed(spec: &Path, model: &str) -> Result<(), String> {
     // The model's hidden actions don't depend on the search, so stop it at once: a model
     // too big to search in full (or one past its types' bounds) still answers.
     let report = check_json(spec, model, &["--cover", "actions", "--max-distinct", "1"])?;
-    let hidden = report.get("coverage").and_then(|c| c.get("hidden")).and_then(Value::as_array);
+    let hidden = report
+        .get("coverage")
+        .and_then(|c| c.get("hidden"))
+        .and_then(Value::as_array);
     match hidden.map(|names| {
-        names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect::<Vec<_>>()
+        names
+            .iter()
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect::<Vec<_>>()
     }) {
         None => Err(format!(
             "strict mode needs `spock check --cover actions` to list the model's hidden \
