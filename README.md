@@ -30,7 +30,7 @@ implementation and observes its real state, and `spock trace` checks the observe
 | + condition rows | guards, plus `--cover conditions`: for each `require` with `\|\|`, and each quantifier body of several conditions, Robin's-Rule N+1 rows plus MUMCUT's points, each ending in an input the implementation must take (require true) or refuse (require false) |
 | all probes strict | guards strict, with every input tried after every step: exhaustive along each path, a reference |
 
-`--cover conditions` on this spec gives 4 rows for each of the two rules, all reachable:
+`--cover conditions` on this spec gives these N+1 rows for the two rules, all reachable (plus one MUMCUT row each and the quantifier-body rows, below):
 
     grant_vote require 4 (vote == Some(m.from) || (vote == None && lead == None)):
       row 1 TFT -> T  re-request from the candidate it voted for: grant
