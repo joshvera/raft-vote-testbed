@@ -206,9 +206,10 @@ pub fn guards(spec: &Path, model: &str) -> Result<Vec<Witness>, String> {
         .collect())
 }
 
-/// Runs `spock check --cover conditions --json`: for each `require` with `||`, rows of its
-/// conditions' values (Robin's Rule's N+1, plus replacements for unreachable ones), each with
-/// a behavior to a state where the conditions take them. A row whose outcome is true ends
+/// Runs `spock check --cover conditions --json`: for each `require` with `||`, and each
+/// quantifier body of several conditions inside a require, rows of its conditions' values
+/// (Robin's Rule's N+1, replacements for unreachable ones, and MUMCUT's extra points), each
+/// with a behavior to a state where the conditions take them. A row whose outcome is true ends
 /// with its input as a step, which the implementation must take; one whose outcome is false
 /// ends with its input as the probe, which it must refuse. Unreachable rows are left out, and
 /// returned by name.
@@ -222,9 +223,11 @@ pub fn conditions(spec: &Path, model: &str) -> Result<(Vec<Witness>, Vec<String>
     };
     let mut witnesses = vec![];
     let mut unreachable = vec![];
-    for d in report["coverage"]["conditions"]
+    for (di, d) in report["coverage"]["conditions"]
         .as_array()
         .ok_or_else(|| format!("no coverage.conditions in {report}"))?
+        .iter()
+        .enumerate()
     {
         for (r, row) in d["rows"].as_array().into_iter().flatten().enumerate() {
             let values: String = row["values"]
@@ -238,11 +241,13 @@ pub fn conditions(spec: &Path, model: &str) -> Result<(Vec<Witness>, Vec<String>
                 })
                 .collect();
             let name = format!(
-                "{}#{}:{}{}",
+                "{}#{}.{}:{}{}{}",
                 d["action"].as_str().unwrap_or_default(),
                 d["require"],
+                di + 1,
                 r + 1,
-                values
+                values,
+                if row["outcome"] == Value::Bool(true) { "+" } else { "-" }
             );
             if row["unreachable"] == Value::Bool(true) {
                 unreachable.push(name);

@@ -27,7 +27,7 @@ implementation and observes its real state, and `spock trace` checks the observe
 | actions | a shortest behavior ending in each action (`--cover actions`) |
 | guards | + one per `require`, ending where it alone is false, then the input it refuses (`--cover requires`, which takes `a \|\| b` as one condition) |
 | guards strict | the same, and a refused input the model enables fails |
-| + condition rows | guards, plus Robin's-Rule rows for each `require` with `\|\|` (`--cover conditions`): N+1 rows of condition values, each ending in an input the implementation must take (row true) or refuse (row false) |
+| + condition rows | guards, plus `--cover conditions`: for each `require` with `\|\|`, and each quantifier body of several conditions, Robin's-Rule N+1 rows plus MUMCUT's points, each ending in an input the implementation must take (require true) or refuse (require false) |
 | all probes strict | guards strict, with every input tried after every step: exhaustive along each path, a reference |
 
 `--cover conditions` on this spec gives 4 rows for each of the two rules, all reachable:
@@ -49,37 +49,41 @@ implementation and observes its real state, and `spock trace` checks the observe
 
 | mutant | bug | actions | guards | guards strict | + condition rows | all probes strict |
 |---|---|---|---|---|---|---|
-| refuse-revote | refuses a retransmitted request from the candidate it already voted for | missed | missed | missed | **caught** (row 4:1) | caught |
-| vote-despite-leader | grants a vote in a term where it already follows a leader | missed | missed | missed | **caught** (row 4:4) | missed |
-| up-to-date-by-length | compares log length only, ignoring the last entry's term | missed | missed | missed | **caught** (row 5:2) | missed |
-| up-to-date-by-term | compares the last entry's term only, ignoring length when terms tie | missed | missed | missed | **caught** (row 5:4) | missed |
+| refuse-revote | refuses a retransmitted request from the candidate it already voted for | missed | missed | missed | **caught** (4.1 row 1) | caught |
+| vote-despite-leader | grants a vote in a term where it already follows a leader | missed | missed | missed | **caught** (4.1 row 4) | missed |
+| up-to-date-by-length | compares log length only, ignoring the last entry's term | missed | missed | missed | **caught** (5.2 row 2) | missed |
+| up-to-date-by-term | compares the last entry's term only, ignoring length when terms tie | missed | missed | missed | **caught** (5.2 row 4) | missed |
 | up-to-date-longer | with equal last terms, wants a strictly longer log (> for >=) | caught | caught | caught | caught | caught |
-| higher-term-wins | a higher last term wins only with a log at least as long | missed | missed | missed | missed | missed |
-| step-down-keeps-vote | moving to a later term keeps the old term's vote | missed | missed | missed | caught (rows 5:2, 5:4, on the way) | caught |
-| count-stale-votes | a candidate counts votes granted to it in an earlier term | missed | missed | missed | missed | missed |
+| higher-term-wins | a higher last term wins only with a log at least as long | missed | missed | missed | **caught** (5.2 row 5, MUMCUT) | missed |
+| step-down-keeps-vote | moving to a later term keeps the old term's vote | missed | missed | missed | caught (on the way) | caught |
+| count-stale-votes | a candidate counts votes granted to it in an earlier term | missed | missed | missed | **caught** (quantifier body row) | missed |
 | stale-append-accepted | a node follows a leader from an earlier term | missed | caught | caught | caught | caught |
 
-Totals: actions 1/9, guards 2/9, guards strict 2/9, **+ condition rows 7/9**, all probes
+Totals: actions 1/9, guards 2/9, guards strict 2/9, **+ condition rows 9/9**, all probes
 strict 4/9. The correct implementation passes every tier (no false alarms).
 
-The four `||` bugs (rows 1 to 4) are the point: each drops or rewrites one condition of a
-disjunction, and the per-require goal (the whole `||` false) is a state where the mutant
-refuses too, while the action's own witness is the easy true case. Even probing every
-input after every step of those behaviors misses three of them, because no guard witness
-passes through the states that tell the conditions apart (a server with no vote that
-follows a leader; a candidate with a lower last term but a log as long; a same-term
-shorter log). The rows go to exactly those states.
+The four `||` bugs in the first rows each drop or rewrite one condition of a disjunction.
+The per-require goal (the whole `||` false) is a state where the mutant refuses too, and the
+action's own witness is the easy true case. Even probing every input after every step of
+those behaviors misses three of them, because no guard witness passes through the states
+that tell the conditions apart. The rows go to exactly those states.
 
-The two misses are honest limits:
+Two bugs needed more than the N+1 MC/DC rows:
 
-- **higher-term-wins** adds a condition to a row MC/DC never needs: with `last_term >
-  mine` true, `last_index >= len` doesn't decide the outcome, so no unique-cause pair has
-  a higher term with a shorter log. Catching it needs a row MC/DC doesn't ask for
-  (multiple-condition coverage, or boundary values per condition).
-- **count-stale-votes** sits in `become_leader`'s quorum check, `any q in QUORUMS { all s
-  in q { s == i || Granted { from: s, to: i, term: self.term[i] } in self.granted } }`:
-  an `||` under quantifiers, which `--cover conditions` takes as one condition. It isn't
-  decomposed yet.
+- **higher-term-wins** adds a condition to a term (a literal insertion fault): with
+  `last_term > mine` true, `last_index >= len` doesn't decide the outcome, so MC/DC never
+  asks for a higher term with a shorter log. MUMCUT's MUTP (Chen and Lau, 2001) does: a
+  unique true point of each term with each condition outside it at both values. The rows
+  now include MUMCUT's points, picked from the reachable rows (14 steps here).
+- **count-stale-votes** sits in `become_leader`'s quorum check, `all s in q { s == i ||
+  Granted { from: s, to: i, term: self.term[i] } in self.granted }`. The implementation
+  matches votes field by field and drops the term. The rows now unfold a record in a set
+  into one condition per field, and cover each quantifier body as a decision of its own,
+  so one row asks for a vote with the right sender and candidate but another term (4
+  steps).
+
+`--cover conditions` reports the MUMCUT points no reachable state has; here two, both
+`vote == Some(m.from)` with `vote == None` and the like, which can't hold together.
 
 ## Running
 
