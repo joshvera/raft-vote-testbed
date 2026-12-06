@@ -86,6 +86,10 @@ pub struct Plan {
     pub extra: Vec<(Family, u32)>,
     /// The most steps of one walk.
     pub steps: u32,
+    /// How many seeds `measure` walks at once, each on its own thread (default 1). Above 1
+    /// only on a machine with that many idle cores, so each walk's time is still its own.
+    #[serde(default)]
+    pub measure_threads: Option<usize>,
 }
 
 impl Plan {
@@ -262,8 +266,44 @@ fn steps_of(trace: &Value) -> Vec<Input> {
         .collect()
 }
 
-/// Runs `spock check --cover FAMILY --json`, timed; the report is not cached, so the time is
-/// the search's.
+/// A case file as a witness: the inputs it expects taken, then, when its last input is one it
+/// expects refused, that input as the probe. A hidden step (`drivable: false`, an input
+/// expected either way) no driver can be told to take, so it is an error.
+fn case_witness(id: String, group: String, case: &Value) -> Result<Frozen, String> {
+    if case["drivable"] == false {
+        return Err(format!("case {id} goes through a hidden step"));
+    }
+    let all = case["inputs"]
+        .as_array()
+        .ok_or_else(|| format!("case {id} has no inputs"))?;
+    let mut inputs = Vec::new();
+    let mut probe = None;
+    for (i, step) in all.iter().enumerate() {
+        let input = Input {
+            action: step["action"]
+                .as_str()
+                .ok_or_else(|| format!("input {i} of case {id} has no action"))?
+                .to_string(),
+            args: step["args"].clone(),
+        };
+        match step["expect"].as_str() {
+            Some("taken") => inputs.push(input),
+            Some("refused") if i + 1 == all.len() => probe = Some(input),
+            other => return Err(format!("input {i} of case {id} expects {other:?}")),
+        }
+    }
+    Ok(Frozen {
+        id,
+        group,
+        inputs,
+        probe,
+    })
+}
+
+/// Runs `spock check --cover FAMILY --cases DIR` into a fresh DIR, timing it, and freezes
+/// each reached goal of that family as a witness named `ACTION#ID` by its goal's id. Writes
+/// are grouped by their wrong version (`writes:old value kept`, ...), the operator the rule
+/// counts. Other goals (unreachable, or cut off by a budget the hook set) have no case.
 fn generate<T: Target>(s: &Subject<T>, family: Family) -> Result<FrozenFamily, String> {
     let extra: Vec<&str> = s
         .cover_args
@@ -271,129 +311,66 @@ fn generate<T: Target>(s: &Subject<T>, family: Family) -> Result<FrozenFamily, S
         .filter(|(f, _)| *f == family)
         .flat_map(|(_, a)| a.iter().copied())
         .collect();
+    let dir = std::env::temp_dir().join(format!(
+        "spock-eval-{}-{}-{}",
+        std::process::id(),
+        s.model,
+        family.name()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
     let started = Instant::now();
     let out = Command::new(crate::spock())
-        .args([
-            "check",
-            "--json",
-            "--cover",
-            family.name(),
-            "--model",
-            s.model,
-        ])
+        .args(["check", "--cover", family.name(), "--model", s.model])
         .args(&extra)
+        .arg("--cases")
+        .arg(&dir)
         .arg(&s.spec)
         .output()
         .map_err(|e| format!("running spock check: {e}"))?;
     let gen_seconds = started.elapsed().as_secs_f64();
-    let report: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
-        format!(
-            "spock check --cover {} printed no JSON ({e}): {}",
+    // 0, or 20 when a budget the hook set stopped the search.
+    if !matches!(out.status.code(), Some(0 | 20)) {
+        return Err(format!(
+            "spock check --cover {} --cases exited {:?}: {}",
             family.name(),
+            out.status.code(),
             String::from_utf8_lossy(&out.stderr)
-        )
-    })?;
-    let coverage = &report["coverage"];
-    // spock leaves a family's key out when the model has no goals of that family (writes on
-    // a model whose actions only push to and slice sequences): no witnesses, not an error.
-    let list = |key: &str| -> Result<Vec<Value>, String> {
-        match &coverage[key] {
-            Value::Null if coverage.is_object() => Ok(vec![]),
-            v => v
-                .as_array()
-                .cloned()
-                .ok_or_else(|| format!("coverage.{key} is not a list")),
-        }
+        ));
+    }
+    let read = |path: &Path| -> Result<Value, String> {
+        let text = std::fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        serde_json::from_slice(&text).map_err(|e| format!("reading {}: {e}", path.display()))
     };
-    let reached = |g: &Value| g["status"] == "reached";
-    let fam = family.name().to_string();
-    let witnesses = match family {
-        Family::Actions => list("actions")?
-            .iter()
-            .map(|w| Frozen {
-                id: w["action"].as_str().unwrap_or_default().to_string(),
-                group: fam.clone(),
-                inputs: steps_of(&w["trace"]),
-                probe: None,
-            })
-            .collect(),
-        Family::Guards => list("guards")?
-            .iter()
-            .filter(|g| reached(g))
-            .map(|g| Frozen {
-                id: format!(
-                    "{}#{}{}",
-                    g["action"].as_str().unwrap_or_default(),
-                    g["require"],
-                    g["part"]
-                        .as_u64()
-                        .map(|p| format!(".{p}"))
-                        .unwrap_or_default()
-                ),
-                group: fam.clone(),
-                inputs: steps_of(&g["trace"]),
-                probe: input(&g["probe"]),
-            })
-            .collect(),
-        Family::Writes => list("writes")?
-            .iter()
-            .filter(|w| reached(w))
-            .map(|w| Frozen {
-                id: format!(
-                    "{}!{}",
-                    w["action"].as_str().unwrap_or_default(),
-                    w["mutant"]
-                ),
-                group: format!("writes:{}", w["op"].as_str().unwrap_or("unknown")),
-                inputs: steps_of(&w["trace"])
-                    .into_iter()
-                    .chain(input(&w["input"]))
-                    .collect(),
-                probe: None,
-            })
-            .collect(),
-        Family::Conditions => {
-            let mut out = vec![];
-            for (di, d) in list("conditions")?.iter().enumerate() {
-                for (r, row) in d["rows"].as_array().into_iter().flatten().enumerate() {
-                    if !reached(row) {
-                        continue;
-                    }
-                    let values: String = row["values"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|v| match v.as_bool() {
-                            Some(true) => 'T',
-                            Some(false) => 'F',
-                            None => '-',
-                        })
-                        .collect();
-                    let mut inputs = steps_of(&row["trace"]);
-                    // A row whose decision is true ends in the input it enables; one whose
-                    // decision is false tries that input as a probe.
-                    let mut probe = input(&row["probe"]);
-                    if row["outcome"] == Value::Bool(true) {
-                        inputs.extend(probe.take());
-                    }
-                    out.push(Frozen {
-                        id: format!(
-                            "{}#{}.{}:{}{}",
-                            d["action"].as_str().unwrap_or_default(),
-                            d["require"],
-                            di + 1,
-                            r + 1,
-                            values
-                        ),
-                        group: fam.clone(),
-                        inputs,
-                        probe,
-                    });
-                }
-            }
-            out
-        }
+    let manifest = read(&dir.join("goals.json"))?;
+    let goals = manifest["goals"]
+        .as_array()
+        .ok_or("goals.json has no goals")?;
+    let kind = match family {
+        Family::Actions => "action",
+        Family::Guards => "guard",
+        Family::Writes => "write",
+        Family::Conditions => "condition",
     };
+    let mut witnesses = Vec::new();
+    for goal in goals.iter().filter(|g| g["family"] == kind) {
+        let Some(case) = goal["case"].as_str() else {
+            continue;
+        };
+        let id = format!(
+            "{}#{}",
+            goal["action"].as_str().unwrap_or_default(),
+            goal["id"].as_str().unwrap_or_default()
+        );
+        let group = match family {
+            Family::Writes => format!(
+                "writes:{}",
+                goal["describes"]["with"].as_str().unwrap_or("unknown")
+            ),
+            _ => family.name().to_string(),
+        };
+        witnesses.push(case_witness(id, group, &read(&dir.join(case))?)?);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(FrozenFamily {
         family,
         model: s.model.to_string(),
@@ -691,7 +668,7 @@ pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
     // Seeds are independent. `measure` walks them one at a time, so each walk's time is its
     // own; `mutant` only needs verdicts, so it walks them on every core.
     let threads = match plan.mode {
-        Mode::Measure => 1,
+        Mode::Measure => plan.measure_threads.unwrap_or(1).max(1),
         Mode::Mutant => std::thread::available_parallelism().map_or(1, |n| n.get()),
     };
     let sink = std::sync::Mutex::new(sink);
