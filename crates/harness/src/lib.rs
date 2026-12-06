@@ -139,9 +139,15 @@ pub fn cover(spec: &Path, model: &str) -> Result<Cover, String> {
         init,
         witnesses,
         unreachable,
-        hidden: coverage.get("hidden").and_then(Value::as_array).map(|names| {
-            names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()
-        }),
+        hidden: coverage
+            .get("hidden")
+            .and_then(Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|n| n.as_str().map(str::to_string))
+                    .collect()
+            }),
     })
 }
 
@@ -256,7 +262,11 @@ pub fn conditions(spec: &Path, model: &str) -> Result<(Vec<Witness>, Vec<String>
                 di + 1,
                 r + 1,
                 values,
-                if row["outcome"] == Value::Bool(true) { "+" } else { "-" }
+                if row["outcome"] == Value::Bool(true) {
+                    "+"
+                } else {
+                    "-"
+                }
             );
             if row["unreachable"] == Value::Bool(true) {
                 unreachable.push(name);
@@ -310,11 +320,42 @@ impl Run {
     }
 }
 
+/// What a driver did with an input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// The system took the input, and its effects show in `observe` now.
+    Took,
+    /// The system refused the input and changed nothing. The reason is for people only.
+    Refused(String),
+    /// The driver can't give this input to the system: a witness that needs it is skipped,
+    /// a probe of it is skipped, never judged.
+    Unsupported(String),
+}
+
+/// The driver itself failed: never a verdict on the system. It aborts the run: `replay`
+/// returns it as its error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverError(pub String);
+
+impl fmt::Display for DriverError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "driver error: {}", self.0)
+    }
+}
+
+impl From<DriverError> for String {
+    fn from(e: DriverError) -> String {
+        e.to_string()
+    }
+}
+
 /// The outcome of one witness against the implementation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// The model has a behavior matching every observation.
     Pass,
+    /// The driver can't give the system one of the witness's inputs: not judged.
+    Unsupported(String),
     /// The implementation refused a step the model takes, or its observed run is not a
     /// behavior of the model.
     Fail(String),
@@ -324,16 +365,18 @@ impl fmt::Display for Verdict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Verdict::Pass => write!(f, "pass"),
+            Verdict::Unsupported(why) => write!(f, "skipped: {why}"),
             Verdict::Fail(why) => write!(f, "FAIL: {why}"),
         }
     }
 }
 
-/// How a test drives an implementation: start it, apply one input (an error is a refusal),
-/// and observe its state as the trace's JSON.
+/// How a test drives an implementation: apply one input, and observe its state as the
+/// trace's JSON. A refusal is `Ok(Applied::Refused)`; an `Err` is the driver's own failure
+/// and aborts the run.
 pub trait Target: Clone {
-    fn apply(&mut self, input: &Input) -> Result<(), String>;
-    fn observe(&self) -> Value;
+    fn apply(&mut self, input: &Input) -> Result<Applied, DriverError>;
+    fn observe(&self) -> Result<Value, DriverError>;
 }
 
 /// Strict mode reads a trace line that names a refused input and still matches as "the model
@@ -344,9 +387,15 @@ pub fn strict_allowed(spec: &Path, model: &str) -> Result<(), String> {
     // The model's hidden actions don't depend on the search, so stop it at once: a model
     // too big to search in full (or one past its types' bounds) still answers.
     let report = check_json(spec, model, &["--cover", "actions", "--max-distinct", "1"])?;
-    let hidden = report.get("coverage").and_then(|c| c.get("hidden")).and_then(Value::as_array);
+    let hidden = report
+        .get("coverage")
+        .and_then(|c| c.get("hidden"))
+        .and_then(Value::as_array);
     match hidden.map(|names| {
-        names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect::<Vec<_>>()
+        names
+            .iter()
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect::<Vec<_>>()
     }) {
         None => Err(format!(
             "strict mode needs `spock check --cover actions` to list the model's hidden \
@@ -378,43 +427,54 @@ pub fn replay<T: Target>(
     if strict {
         strict_allowed(spec, model)?;
     }
-    let mut run = Run::new(&target.observe());
+    let mut run = Run::new(&target.observe()?);
     let mut probe = |target: &T, run: &Run, probes: &[Input]| -> Result<Option<Verdict>, String> {
+        let before = target.observe()?;
         for input in probes {
-            let key = format!("{}|{}|{}", target.observe(), input.action, input.args);
+            let key = format!("{}|{}|{}", before, input.action, input.args);
             if !seen.insert(key) {
                 continue;
             }
             let mut t = target.clone();
-            if t.apply(input).is_err() {
-                // A refusal must have no effect, as Jepsen asks of a failed operation.
-                if t.observe() != target.observe() {
-                    return Ok(Some(Verdict::Fail(format!(
-                        "refused {} {} after step {} but changed its state",
-                        input.action,
-                        input.args,
-                        run.lines.len() - 1
-                    ))));
-                }
-                // Strict: the model must not enable what the implementation refused. A line
-                // with the action and arguments and no state asks just that, as `spock trace`
-                // reads a field left out as unknown.
-                if strict {
-                    let mut asked = run.clone();
-                    asked.step(input, &serde_json::json!({}));
-                    if check(spec, model, &asked)? == Verdict::Pass {
+            match t.apply(input)? {
+                Applied::Took => {}
+                Applied::Unsupported(_) => continue,
+                Applied::Refused(_) => {
+                    // A refusal must have no effect, as Jepsen asks of a failed operation.
+                    if t.observe()? != before {
                         return Ok(Some(Verdict::Fail(format!(
-                            "refused {} {} after step {}, which the model enables",
+                            "refused {} {} after step {} but changed its state",
                             input.action,
                             input.args,
                             run.lines.len() - 1
                         ))));
                     }
+                    // Strict: the model must not enable what the implementation refused. A
+                    // line with the action and arguments and no state asks just that, as
+                    // `spock trace` reads a field left out as unknown.
+                    if strict {
+                        let mut asked = run.clone();
+                        asked.step(input, &serde_json::json!({}));
+                        match ask(spec, model, &asked)? {
+                            Asked::Refuses => {}
+                            Asked::Enables => {
+                                return Ok(Some(Verdict::Fail(format!(
+                                    "refused {} {} after step {}, which the model enables",
+                                    input.action,
+                                    input.args,
+                                    run.lines.len() - 1
+                                ))));
+                            }
+                            // The run before the probe already fails: that is the failure,
+                            // not the probe's.
+                            Asked::PrefixFails(why) => return Ok(Some(Verdict::Fail(why))),
+                        }
+                    }
+                    continue;
                 }
-                continue;
             }
             let mut probed = run.clone();
-            probed.step(input, &t.observe());
+            probed.step(input, &t.observe()?);
             if let Verdict::Fail(why) = check(spec, model, &probed)? {
                 let at = run.lines.len() - 1;
                 return Ok(Some(Verdict::Fail(format!(
@@ -425,18 +485,27 @@ pub fn replay<T: Target>(
         }
         Ok(None)
     };
-    if let Some(fail) = probe(&target, &run, &probes(&target.observe()))? {
+    if let Some(fail) = probe(&target, &run, &probes(&target.observe()?))? {
         return Ok(fail);
     }
     for input in &witness.inputs {
-        if let Err(e) = target.apply(input) {
-            return Ok(Verdict::Fail(format!(
-                "refused {} {}: {e}",
-                input.action, input.args
-            )));
+        match target.apply(input)? {
+            Applied::Took => {}
+            Applied::Refused(why) => {
+                return Ok(Verdict::Fail(format!(
+                    "refused {} {}: {why}",
+                    input.action, input.args
+                )));
+            }
+            Applied::Unsupported(why) => {
+                return Ok(Verdict::Unsupported(format!(
+                    "{} {}: {why}",
+                    input.action, input.args
+                )));
+            }
         }
-        run.step(input, &target.observe());
-        if let Some(fail) = probe(&target, &run, &probes(&target.observe()))? {
+        run.step(input, &target.observe()?);
+        if let Some(fail) = probe(&target, &run, &probes(&target.observe()?))? {
             return Ok(fail);
         }
     }
@@ -444,6 +513,59 @@ pub fn replay<T: Target>(
         return Ok(fail);
     }
     check(spec, model, &run)
+}
+
+/// What the model says of a refused input, asked as a run's last line with no state.
+enum Asked {
+    /// A step matches the line, even one that then breaks an invariant.
+    Enables,
+    /// No step matches it.
+    Refuses,
+    /// The run fails before that line.
+    PrefixFails(String),
+}
+
+fn ask(spec: &Path, model: &str, asked: &Run) -> Result<Asked, String> {
+    let mut child = Command::new(spock())
+        .args(["trace", "--require-all-fields", "--json", "--model", model])
+        .arg(spec)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("running {}: {e}", spock().display()))?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(asked.jsonl().as_bytes())
+        .map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let report: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+        format!(
+            "spock trace exited {:?} with no JSON ({e}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })?;
+    let outcome = &report["outcome"];
+    let last = asked.lines.len() as u64;
+    match (
+        out.status.code(),
+        outcome["kind"].as_str(),
+        outcome["line"].as_u64(),
+    ) {
+        (Some(0), Some("matches"), _) => Ok(Asked::Enables),
+        (Some(12 | 13), Some("invariant" | "step_property"), Some(line)) if line == last => {
+            Ok(Asked::Enables)
+        }
+        (Some(14), Some("diverges"), Some(line)) if line == last => Ok(Asked::Refuses),
+        (Some(12..=14), _, Some(line)) if line < last => Ok(Asked::PrefixFails(format!(
+            "the run fails at line {line}, before the probe: {outcome}"
+        ))),
+        (code, _, _) => Err(format!("spock trace exited {code:?}: {outcome}")),
+    }
 }
 
 /// Runs `spock trace --require-all-fields` on `run`.
