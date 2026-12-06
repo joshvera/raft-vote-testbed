@@ -87,7 +87,34 @@ impl Action {
             other => Err(format!("no step action is named {other}")),
         }
     }
+
+    /// Every input of every step action over its arguments' finite domains, for probing
+    /// each state a run reaches. Actions with no finite list are in `OMITTED`.
+    pub fn all() -> Vec<Action> {
+        let inputs: Vec<(String, Vec<Vec<serde_json::Value>>)> =
+            serde_json::from_str(INPUTS).expect("INPUTS is JSON");
+        let mut out = Vec::new();
+        for (action, domains) in inputs {
+            let mut tuples: Vec<Vec<serde_json::Value>> = vec![Vec::new()];
+            for values in &domains {
+                tuples = tuples
+                    .iter()
+                    .flat_map(|t| values.iter().map(move |v| t.iter().chain([v]).cloned().collect()))
+                    .collect();
+            }
+            for args in tuples {
+                out.push(Action::from_step(&action, &serde_json::Value::Array(args)).expect("a listed input is an action"));
+            }
+        }
+        out
+    }
 }
+
+/// Each step action's arguments over their finite domains, the first varying slowest.
+const INPUTS: &str = r#"[["State::campaign",[["s1","s2","s3"]]],["State::become_leader",[["s1","s2","s3"]]],["State::client_request",[["s1","s2","s3"]]],["State::replicate",[["s1","s2","s3"],["s1","s2","s3"]]]]"#;
+
+/// Step actions `Action::all()` leaves out, and why.
+pub const OMITTED: &[(&str, &str)] = &[("State::observe_term", "an Int argument has no finite list of values"), ("State::grant_vote", "an Int argument has no finite list of values")];
 
 /// What a test implements to drive the system under test from a model's behaviors: build
 /// it in an initial state, take each step of `next`, and read its state back through the

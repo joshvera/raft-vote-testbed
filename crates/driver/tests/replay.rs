@@ -5,7 +5,7 @@
 //! Tiers, each adding to the last:
 //! - actions: a shortest behavior ending in each action (`--cover actions`);
 //! - guards: one per `require`, ending where it alone is false, then the input it refuses
-//!   (`--cover requires`, which treats `a || b` as one condition);
+//!   (`--cover guards`, which treats `a || b` as one condition);
 //! - conditions: one per row of each `require` with `||` (`--cover conditions`), ending with
 //!   the input taken (outcome true) or refused (outcome false);
 //! - all probes, strict: the guards tier, with every input tried after every step and a
@@ -101,7 +101,7 @@ fn actions() -> (State, Vec<Witness>) {
 
 fn guards() -> (State, Vec<Witness>) {
     let (init, mut witnesses) = actions();
-    witnesses.extend(harness::guards(&spec(), MODEL).expect("spock check --cover requires"));
+    witnesses.extend(harness::guards(&spec(), MODEL).expect("spock check --cover guards"));
     (init, witnesses)
 }
 

@@ -178,27 +178,31 @@ pub fn seek(spec: &Path, model: &str) -> Result<Witness, String> {
     })
 }
 
-/// Runs `spock check --cover requires --json`: for each guard of an action `next` calls, a
+/// Runs `spock check --cover guards --json`: for each guard of an action `next` calls, a
 /// behavior to a state where that guard alone is false, and the input it then disables.
 /// Guards no call of `next` can make false alone are left out.
 pub fn guards(spec: &Path, model: &str) -> Result<Vec<Witness>, String> {
-    let report = check_json(spec, model, &["--cover", "requires"])?;
+    let report = check_json(spec, model, &["--cover", "guards"])?;
     let input = |step: &Value| {
         Some(Input {
             action: step["action"].as_str()?.to_string(),
             args: step["args"].clone(),
         })
     };
-    Ok(report["coverage"]["requires"]
+    Ok(report["coverage"]["guards"]
         .as_array()
-        .ok_or_else(|| format!("no coverage.requires in {report}"))?
+        .ok_or_else(|| format!("no coverage.guards in {report}"))?
         .iter()
-        .filter(|g| g["unreachable"] != Value::Bool(true))
+        .filter(|g| g["status"] == "reached")
         .map(|g| Witness {
             action: format!(
-                "{}#{}",
+                "{}#{}{}",
                 g["action"].as_str().unwrap_or_default(),
-                g["require"]
+                g["require"],
+                g["part"]
+                    .as_u64()
+                    .map(|p| format!(".{p}"))
+                    .unwrap_or_default()
             ),
             inputs: g["trace"]
                 .as_array()
