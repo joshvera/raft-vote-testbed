@@ -85,6 +85,38 @@ Two bugs needed more than the N+1 MC/DC rows:
 `--cover conditions` reports the MUMCUT points no reachable state has; here two, both
 `vote == Some(m.from)` with `vote == None` and the like, which can't hold together.
 
+## Random prefixes (prototype)
+
+`spock check --walk-seed N --walk-steps L` (the `random-prefix` branch of joshvera/spock)
+makes each witness a seeded random walk of L steps, then a shortest suffix from the walk's
+end to its goal. `cargo xtask walk SEEDS SETS L...` reports how many of seeds 1..=SEEDS
+catch each mutant, non-strict:
+
+| mutant | conditions L=4 | conditions L=12 | guards L=4 | guards L=12 | actions L=4 | actions L=12 |
+|---|---|---|---|---|---|---|
+| refuse-revote | 20/20 (1) | 20/20 (1) | 7/20 (2) | 12/20 (3) | 7/20 (2) | 12/20 (3) |
+| vote-despite-leader | 20/20 (1) | 20/20 (1) | 0/20 | 2/20 (5) | 0/20 | 0/20 |
+| up-to-date-by-length | 20/20 (1) | 20/20 (1) | 0/20 | 0/20 | 0/20 | 0/20 |
+| up-to-date-by-term | 20/20 (1) | 20/20 (1) | 0/20 | 1/20 (5) | 0/20 | 0/20 |
+| up-to-date-longer | 20/20 (1) | 20/20 (1) | 20/20 (1) | 20/20 (1) | 20/20 (1) | 20/20 (1) |
+| higher-term-wins | 20/20 (1) | 20/20 (1) | 0/20 | 0/20 | 0/20 | 0/20 |
+| step-down-keeps-vote | 20/20 (1) | 20/20 (1) | 15/20 (1) | 19/20 (1) | 14/20 (1) | 19/20 (1) |
+| count-stale-votes | 20/20 (1) | 20/20 (1) | 1/20 (17) | 6/20 (11) | 0/20 | 0/20 |
+| stale-append-accepted | 20/20 (1) | 20/20 (1) | 20/20 (1) | 20/20 (1) | 0/20 | 0/20 |
+
+(20 seeds; the cell is the catching seeds and the first one. No false alarms on the correct
+implementation in any column.) Without a walk, actions catch 1 of 9 and guards 2 of 9; with
+walks of 12 steps and 20 seeds, actions catch 3 and guards 7, though `vote-despite-leader`,
+`up-to-date-by-term` and `count-stale-votes` take many seeds. The two bugs that need a
+13 to 14 step state (`up-to-date-by-length`, `higher-term-wins`) stay missed: a random walk
+doesn't find the one state where a condition decides alone, which is what condition rows
+search for. The rows catch all 9 on every seed, as without a walk.
+
+The walk and its suffixes cost milliseconds (at most a few thousand states searched); each
+seed here costs about 14 s per `--cover` mode because the prototype reruns the full check
+per seed. A bounded model also has sinks: some walks end where only stutters are left, and
+their goals fall back to the shortest witnesses.
+
 ## Running
 
 Needs `spock` from the `cover-conditions` branch of

@@ -149,6 +149,58 @@ fn every_guard_witness_conforms_strictly_under_all_probes() {
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
+/// The random-prefix tier: for each seed, every witness of `WALK_SET` (`actions`, `guards`
+/// or `conditions`, each adding to the last; default `guards`), each a seeded random walk of
+/// `WALK_STEPS` steps (default 8) then a shortest suffix to its goal (`--walk-seed`).
+/// Seeds 1..=`WALK_SEEDS` (default 10). Runs every seed, then fails naming the seeds that
+/// failed.
+#[test]
+fn every_walk_witness_conforms() {
+    let env = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
+    let (seeds, steps) = (env("WALK_SEEDS", 10), env("WALK_STEPS", 8) as u32);
+    let set = std::env::var("WALK_SET").unwrap_or_else(|_| "guards".into());
+    let mut failing = vec![];
+    for seed in 1..=seeds {
+        let started = std::time::Instant::now();
+        let extra = harness::walk_args(seed, steps);
+        let cover =
+            harness::cover_with(&spec(), MODEL, &extra).expect("spock check --cover actions");
+        let init: State = serde_json::from_value(cover.init.clone()).expect("an initial state");
+        let mut witnesses = cover.witnesses;
+        if set != "actions" {
+            witnesses.extend(
+                harness::guards_with(&spec(), MODEL, &extra).expect("spock check --cover requires"),
+            );
+        }
+        if set == "conditions" {
+            let (rows, _) = harness::conditions_with(&spec(), MODEL, &extra)
+                .expect("spock check --cover conditions");
+            witnesses.extend(rows);
+        }
+        let generated = started.elapsed();
+        let failed = run(&witnesses, &init, &none, false);
+        eprintln!(
+            "seed {seed}: {} witnesses, {} steps, generated in {:.2?}, total {:.2?}",
+            witnesses.len(),
+            witnesses.iter().map(|w| w.inputs.len()).sum::<usize>(),
+            generated,
+            started.elapsed()
+        );
+        if !failed.is_empty() {
+            eprintln!("seed {seed} caught by {failed:?}");
+            failing.push(seed);
+        }
+    }
+    let list: Vec<String> = failing.iter().map(u64::to_string).collect();
+    eprintln!("failing seeds: [{}] of {seeds}", list.join(","));
+    assert!(failing.is_empty(), "steps {steps}: seeds {failing:?} failed");
+}
+
 #[test]
 fn generated_code_is_current() {
     let out = std::process::Command::new(harness::spock())

@@ -71,6 +71,17 @@ fn which(bin: &Path) -> PathBuf {
         .unwrap_or_else(|| bin.to_path_buf())
 }
 
+/// The checker's options that choose a random-prefix walk: each witness is a walk of
+/// `steps` steps chosen by `seed`, then a shortest suffix to its goal.
+pub fn walk_args(seed: u64, steps: u32) -> Vec<String> {
+    vec![
+        "--walk-seed".into(),
+        seed.to_string(),
+        "--walk-steps".into(),
+        steps.to_string(),
+    ]
+}
+
 /// One step a test drives: an action's name and its arguments after `self`, as the
 /// checker's JSON writes them.
 #[derive(Clone, Debug)]
@@ -101,7 +112,14 @@ pub struct Cover {
 /// Runs `spock check --cover actions --json` and keeps each witness's inputs, dropping the
 /// states the model predicts.
 pub fn cover(spec: &Path, model: &str) -> Result<Cover, String> {
-    let report = check_json(spec, model, &["--cover", "actions"])?;
+    cover_with(spec, model, &[])
+}
+
+/// [`cover`], with more options for `spock check`, such as [`walk_args`].
+pub fn cover_with(spec: &Path, model: &str, extra: &[String]) -> Result<Cover, String> {
+    let mut args = vec!["--cover", "actions"];
+    args.extend(extra.iter().map(String::as_str));
+    let report = check_json(spec, model, &args)?;
     let coverage = report
         .get("coverage")
         .ok_or_else(|| format!("no coverage in {report}"))?;
@@ -177,7 +195,14 @@ pub fn seek(spec: &Path, model: &str) -> Result<Witness, String> {
 /// behavior to a state where that guard alone is false, and the input it then disables.
 /// Guards no call of `next` can make false alone are left out.
 pub fn guards(spec: &Path, model: &str) -> Result<Vec<Witness>, String> {
-    let report = check_json(spec, model, &["--cover", "requires"])?;
+    guards_with(spec, model, &[])
+}
+
+/// [`guards`], with more options for `spock check`, such as [`walk_args`].
+pub fn guards_with(spec: &Path, model: &str, extra: &[String]) -> Result<Vec<Witness>, String> {
+    let mut args = vec!["--cover", "requires"];
+    args.extend(extra.iter().map(String::as_str));
+    let report = check_json(spec, model, &args)?;
     let input = |step: &Value| {
         Some(Input {
             action: step["action"].as_str()?.to_string(),
@@ -214,7 +239,14 @@ pub fn guards(spec: &Path, model: &str) -> Result<Vec<Witness>, String> {
 /// ends with its input as the probe, which it must refuse. Unreachable rows are left out, and
 /// returned by name.
 pub fn conditions(spec: &Path, model: &str) -> Result<(Vec<Witness>, Vec<String>), String> {
-    let report = check_json(spec, model, &["--cover", "conditions"])?;
+    conditions_with(spec, model, &[])
+}
+
+/// [`conditions`], with more options for `spock check`, such as [`walk_args`].
+pub fn conditions_with(spec: &Path, model: &str, extra: &[String]) -> Result<(Vec<Witness>, Vec<String>), String> {
+    let mut args = vec!["--cover", "conditions"];
+    args.extend(extra.iter().map(String::as_str));
+    let report = check_json(spec, model, &args)?;
     let input = |step: &Value| {
         Some(Input {
             action: step["action"].as_str()?.to_string(),
