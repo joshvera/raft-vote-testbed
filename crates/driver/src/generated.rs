@@ -129,14 +129,29 @@ pub enum Applied {
     Unsupported(String),
 }
 
-/// The driver itself failed: a bug in the test or its setup, never a verdict on the
-/// system. It aborts the run.
+/// Why a driver stopped a run. Neither is a refusal by the system, which is
+/// `Ok(Applied::Refused)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DriverError(pub String);
+pub enum DriverError {
+    /// The driver itself failed: a bug in the test or its setup, never a verdict on the
+    /// system. It aborts the run.
+    Broken(String),
+    /// The system produced an output that the model's types exclude, so the driver can't
+    /// observe it as model values: a message kind the model has no case for, an id outside
+    /// its set. The run fails at the step that produced it, as a state outside its types
+    /// fails `TypeOK`. Use it only for an output the model rules out; one it merely leaves
+    /// out (abstracts away) is `Broken` until the model covers it.
+    Unmodelled(String),
+}
 
 impl std::fmt::Display for DriverError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            DriverError::Broken(why) => f.write_str(why),
+            DriverError::Unmodelled(what) => {
+                write!(f, "the system produced what the model's types exclude: {what}")
+            }
+        }
     }
 }
 
@@ -144,13 +159,13 @@ impl std::error::Error for DriverError {}
 
 impl From<String> for DriverError {
     fn from(why: String) -> Self {
-        DriverError(why)
+        DriverError::Broken(why)
     }
 }
 
 impl From<&str> for DriverError {
     fn from(why: &str) -> Self {
-        DriverError(why.to_string())
+        DriverError::Broken(why.to_string())
     }
 }
 
@@ -160,7 +175,8 @@ impl From<&str> for DriverError {
 ///
 /// A step method returns once the step is done: `Took` means its effects show in `observe`
 /// already, so a driver for an asynchronous system waits inside the method. An `Err` is the
-/// driver's failure and aborts the run; a refusal by the system is `Ok(Applied::Refused)`.
+/// driver's failure or an output the model's types exclude (`DriverError`); a refusal by the
+/// system is `Ok(Applied::Refused)`.
 pub trait Driver: Sized {
     /// A fresh system in `state`, an initial state of the model.
     fn init(state: &State) -> Result<Self, DriverError>;

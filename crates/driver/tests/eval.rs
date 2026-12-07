@@ -20,7 +20,7 @@ impl Target for Impl {
     fn apply(&mut self, input: &Input) -> Result<harness::Applied, harness::DriverError> {
         let action = Action::from_step(&input.action, &input.args).map_err(harness::DriverError)?;
         Ok(
-            match dispatch(&mut self.0, &action).map_err(|e| harness::DriverError(e.0))? {
+            match dispatch(&mut self.0, &action).map_err(|e| harness::DriverError(e.to_string()))? {
                 raft_driver::generated::Applied::Took => harness::Applied::Took,
                 raft_driver::generated::Applied::Refused(why) => harness::Applied::Refused(why),
                 raft_driver::generated::Applied::Unsupported(why) => {
@@ -31,7 +31,7 @@ impl Target for Impl {
     }
 
     fn observe(&self) -> Result<Value, harness::DriverError> {
-        let observed = self.0.observe().map_err(|e| harness::DriverError(e.0))?;
+        let observed = self.0.observe().map_err(|e| harness::DriverError(e.to_string()))?;
         serde_json::to_value(observed).map_err(|e| harness::DriverError(e.to_string()))
     }
 }
