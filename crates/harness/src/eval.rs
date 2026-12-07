@@ -64,6 +64,20 @@ impl Family {
 pub enum Mode {
     Measure,
     Mutant,
+    /// Times replays on the clean tree (run 3c's replay times, eval/RULE.md v4, item 14):
+    /// each frozen family and each corpus, one after another, `repeat` times. No walks.
+    Time,
+}
+
+/// A saved corpus of walks replayed as tests (run 3c's R, eval/RULE.md v4, item 14): walk
+/// seeds of the walk model, each walked with `steps` and `weights` and replayed strictly.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Corpus {
+    pub name: String,
+    pub walks: Vec<u64>,
+    pub steps: u32,
+    #[serde(default)]
+    pub weights: Vec<(String, u32)>,
 }
 
 /// What one eval process does. Written by `cargo xtask eval`.
@@ -107,6 +121,12 @@ pub struct Plan {
     /// its own mask, weights and length from its walk seed ([`swarm`]).
     #[serde(default)]
     pub swarm: Vec<String>,
+    /// Corpora `mutant` mode replays (once, after the families) and `time` mode times.
+    #[serde(default)]
+    pub corpora: Vec<Corpus>,
+    /// How many times `time` mode replays each family and corpus.
+    #[serde(default)]
+    pub repeat: Option<u32>,
 }
 
 fn yes() -> bool {
@@ -536,7 +556,11 @@ pub fn walk_weighted(
             &seed.to_string(),
         ])
         .args(["--steps", &steps.to_string()])
-        .args(weights.iter().flat_map(|(a, n)| ["--weight".to_string(), format!("{a}={n}")]))
+        .args(
+            weights
+                .iter()
+                .flat_map(|(a, n)| ["--weight".to_string(), format!("{a}={n}")]),
+        )
         .arg(spec)
         .output()
         .map_err(|e| format!("running spock walk: {e}"))?;
@@ -588,7 +612,11 @@ pub fn swarm(actions: &[String], walk_seed: u64) -> (Vec<(String, u32)>, u32) {
         .iter()
         .zip(&mask)
         .map(|(a, &in_)| {
-            let w = if in_ { 16f64.powf(rng.draw()).round() as u32 } else { 0 };
+            let w = if in_ {
+                16f64.powf(rng.draw()).round() as u32
+            } else {
+                0
+            };
             (a.clone(), w)
         })
         .collect();
@@ -597,7 +625,11 @@ pub fn swarm(actions: &[String], walk_seed: u64) -> (Vec<(String, u32)>, u32) {
 }
 
 /// The inputs of one walk of `plan`'s arm.
-fn walk_inputs<T: Target>(s: &Subject<T>, plan: &Plan, walk_seed: u64) -> Result<Vec<Input>, String> {
+fn walk_inputs<T: Target>(
+    s: &Subject<T>,
+    plan: &Plan,
+    walk_seed: u64,
+) -> Result<Vec<Input>, String> {
     if plan.swarm.is_empty() {
         walk_weighted(&s.spec, s.walk_model, walk_seed, plan.steps, &plan.weights)
     } else {
@@ -681,10 +713,146 @@ fn plain_seed_run<T: Target>(
     }
 }
 
+/// One corpus walk's inputs, as a witness named by its walk seed.
+fn corpus_walk<T: Target>(s: &Subject<T>, c: &Corpus, seed: u64) -> Result<Witness, String> {
+    let inputs = walk_weighted(&s.spec, s.walk_model, seed, c.steps, &c.weights)?;
+    Ok(Witness {
+        action: format!("walk {seed}"),
+        inputs,
+        probe: None,
+    })
+}
+
+/// A corpus walk: its walk seed, steps and weights.
+type CorpusWalk = (u64, u32, Vec<(String, u32)>);
+
+/// `mutant` mode's corpora: each distinct walk of any corpus replayed once, on every core; a
+/// corpus kills when one of its walks does. One `corpus` record per corpus.
+fn replay_corpora<T: Target>(s: &Subject<T>, plan: &Plan, sink: &std::sync::Mutex<Sink>) {
+    let walks: Vec<(u64, &Corpus)> = {
+        let mut seen = HashSet::new();
+        plan.corpora
+            .iter()
+            .flat_map(|c| c.walks.iter().map(move |&w| (w, c)))
+            .filter(|(w, c)| seen.insert((*w, c.steps, c.weights.clone())))
+            .collect()
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let outcomes: std::sync::Mutex<std::collections::HashMap<CorpusWalk, Outcome>> =
+        Default::default();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&(seed, c)) = walks.get(i) else {
+                        break;
+                    };
+                    let started = Instant::now();
+                    let outcome = match corpus_walk(s, c, seed) {
+                        Ok(w) => replay_one(s, s.walk_model, &w, &mut HashSet::new()),
+                        Err(message) => Outcome::Error { message },
+                    };
+                    sink.lock().unwrap().emit(json!({
+                        "kind": "corpus_walk",
+                        "walk_seed": seed,
+                        "steps": c.steps,
+                        "seconds": started.elapsed().as_secs_f64(),
+                        "result": outcome,
+                    }));
+                    outcomes
+                        .lock()
+                        .unwrap()
+                        .insert((seed, c.steps, c.weights.clone()), outcome);
+                }
+            });
+        }
+    });
+    let outcomes = outcomes.into_inner().unwrap();
+    for c in &plan.corpora {
+        let results: Vec<&Outcome> = c
+            .walks
+            .iter()
+            .map(|&w| &outcomes[&(w, c.steps, c.weights.clone())])
+            .collect();
+        sink.lock().unwrap().emit(json!({
+            "kind": "corpus",
+            "name": c.name,
+            "walks": c.walks,
+            "killed": results.iter().any(|o| o.kills()),
+            "error": results.iter().any(|o| matches!(o, Outcome::Error { .. })),
+        }));
+    }
+}
+
+/// `time` mode: each frozen family and each corpus replayed in full, one witness at a time,
+/// `repeat` times. A corpus's walks are walked before its clock starts: a saved corpus is
+/// replayed from its saved inputs.
+fn time_replays<T: Target>(s: &Subject<T>, plan: &Plan, sink: &mut Sink) {
+    let repeat = plan.repeat.unwrap_or(1);
+    let families: Vec<FrozenFamily> = plan
+        .families
+        .iter()
+        .filter_map(|&f| {
+            let text = std::fs::read_to_string(family_path(&plan.witnesses, f)).ok()?;
+            serde_json::from_str(&text).ok()
+        })
+        .collect();
+    let corpora: Vec<(&Corpus, Result<Vec<Witness>, String>)> = plan
+        .corpora
+        .iter()
+        .map(|c| {
+            let walks = c.walks.iter().map(|&w| corpus_walk(s, c, w)).collect();
+            (c, walks)
+        })
+        .collect();
+    for round in 0..repeat {
+        for f in &families {
+            let started = Instant::now();
+            let killed = replay_family(s, f, false, sink);
+            sink.emit(json!({
+                "kind": "family_done",
+                "round": round,
+                "family": f.family,
+                "killed": killed,
+                "seconds": started.elapsed().as_secs_f64(),
+            }));
+        }
+        for (c, walks) in &corpora {
+            let walks = match walks {
+                Ok(w) => w,
+                Err(message) => {
+                    sink.emit(json!({"kind": "corpus_done", "round": round, "name": c.name, "error": message}));
+                    continue;
+                }
+            };
+            let started = Instant::now();
+            let mut seen = HashSet::new();
+            let killed = walks
+                .iter()
+                .map(|w| replay_one(s, s.walk_model, w, &mut seen))
+                .fold(false, |k, o| k | o.kills());
+            sink.emit(json!({
+                "kind": "corpus_done",
+                "round": round,
+                "name": c.name,
+                "walks": c.walks.len(),
+                "killed": killed,
+                "seconds": started.elapsed().as_secs_f64(),
+            }));
+        }
+    }
+    sink.emit(json!({"kind": "done"}));
+}
+
 /// The eval process's whole job, per its plan.
 pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
     let mut sink = Sink::open(&plan.out);
     std::fs::create_dir_all(&plan.witnesses).expect("create the witnesses directory");
+    if plan.mode == Mode::Time {
+        return time_replays(s, plan, &mut sink);
+    }
     let mut killers = vec![];
     if plan.mode == Mode::Mutant {
         let families: Vec<FrozenFamily> = plan
@@ -706,7 +874,9 @@ pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
                             Some(f)
                         }
                         Err(message) => {
-                            sink.emit(json!({"kind": "family", "family": family, "error": message}));
+                            sink.emit(
+                                json!({"kind": "family", "family": family, "error": message}),
+                            );
                             None
                         }
                     };
@@ -721,6 +891,7 @@ pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
             .collect();
         let locked = std::sync::Mutex::new(sink);
         killers = replay_families_parallel(s, &families, &locked);
+        replay_corpora(s, plan, &locked);
         sink = locked.into_inner().unwrap();
     }
     for &family in plan.families.iter().filter(|_| plan.mode == Mode::Measure) {
@@ -746,7 +917,7 @@ pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
                     continue;
                 }
             },
-            Mode::Mutant => unreachable!("mutant mode replays families in parallel"),
+            Mode::Mutant | Mode::Time => unreachable!("only measure generates here"),
         };
         let started = Instant::now();
         let killed = replay_family(s, &frozen, false, &mut sink);
@@ -772,7 +943,7 @@ pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
     // own; `mutant` only needs verdicts, so it walks them on every core.
     let threads = match plan.mode {
         Mode::Measure => plan.measure_threads.unwrap_or(1).max(1),
-        Mode::Mutant => std::thread::available_parallelism().map_or(1, |n| n.get()),
+        Mode::Mutant | Mode::Time => std::thread::available_parallelism().map_or(1, |n| n.get()),
     };
     let sink = std::sync::Mutex::new(sink);
     let next = std::sync::atomic::AtomicUsize::new(0);

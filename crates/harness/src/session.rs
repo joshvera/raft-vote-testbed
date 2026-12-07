@@ -38,11 +38,21 @@ fn verdict(answer: &Value) -> Result<Verdict, String> {
 impl<'a> Checker<'a> {
     pub(crate) fn new(spec: &'a Path, model: &'a str) -> Result<Checker<'a>, String> {
         let session = Session::take(spec, model)?;
-        Ok(Checker { spec, model, session, pushed: 0 })
+        Ok(Checker {
+            spec,
+            model,
+            session,
+            pushed: 0,
+        })
     }
 
     /// [`check`]'s verdict for `run` plus the line `input` took to `observed`.
-    pub(crate) fn taken(&mut self, run: &Run, input: &Input, observed: &Value) -> Result<Verdict, String> {
+    pub(crate) fn taken(
+        &mut self,
+        run: &Run,
+        input: &Input,
+        observed: &Value,
+    ) -> Result<Verdict, String> {
         if self.session.is_none() {
             let mut probed = run.clone();
             probed.step(input, observed);
@@ -64,7 +74,9 @@ impl<'a> Checker<'a> {
             return ask(self.spec, self.model, &asked);
         }
         if let Some(Verdict::Fail(why)) = self.sync(run)? {
-            return Ok(Asked::PrefixFails(format!("the run fails before the probe: {why}")));
+            return Ok(Asked::PrefixFails(format!(
+                "the run fails before the probe: {why}"
+            )));
         }
         let answer = self
             .session()
@@ -166,7 +178,13 @@ impl Session {
 
     fn open(spec: &Path, model: &str) -> Result<Session, String> {
         let mut child = Command::new(spock())
-            .args(["trace", "--session", "--require-all-fields", "--model", model])
+            .args([
+                "trace",
+                "--session",
+                "--require-all-fields",
+                "--model",
+                model,
+            ])
             .arg(spec)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -175,7 +193,11 @@ impl Session {
             .map_err(|e| format!("running {}: {e}", spock().display()))?;
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().expect("piped"));
-        let mut session = Session { child, stdin, stdout };
+        let mut session = Session {
+            child,
+            stdin,
+            stdout,
+        };
         session.reset()?;
         Ok(session)
     }
@@ -191,7 +213,9 @@ impl Session {
     fn ask(&mut self, request: &Value) -> Result<Value, String> {
         let gone = |e: std::io::Error| format!("spock trace --session: {e}");
         let stdin = self.stdin.as_mut().expect("an open session");
-        stdin.write_all(format!("{request}\n").as_bytes()).map_err(gone)?;
+        stdin
+            .write_all(format!("{request}\n").as_bytes())
+            .map_err(gone)?;
         let mut line = String::new();
         if self.stdout.read_line(&mut line).map_err(gone)? == 0 {
             return Err("spock trace --session exited".into());
