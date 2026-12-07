@@ -45,7 +45,7 @@ impl Cluster {
         self.nodes
             .iter_mut()
             .find(|n| &n.id == s)
-            .ok_or_else(|| DriverError(format!("no node {s:?}")))
+            .ok_or_else(|| DriverError::Broken(format!("no node {s:?}")))
     }
 
     /// The request `m` as the network delivers it, or its refusal: one never sent.
