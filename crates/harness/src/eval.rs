@@ -94,6 +94,23 @@ pub struct Plan {
     /// model, for a spec mutant) instead of reading the clean run's.
     #[serde(default)]
     pub regenerate: bool,
+    /// Walk weights, `(action, weight)`, passed to `spock walk --weight` (run 3c's W60).
+    #[serde(default)]
+    pub weights: Vec<(String, u32)>,
+    /// Walks per seed in `mutant` mode, overriding `walks` plus the killers' extra walks.
+    #[serde(default)]
+    pub walk_limit: Option<u32>,
+    /// Whether `mutant` mode also runs the plain walks tier (no probes, not strict).
+    #[serde(default = "yes")]
+    pub plain: bool,
+    /// Run 3c's S60 arm: the walk model's actions in declaration order; each walk then draws
+    /// its own mask, weights and length from its walk seed ([`swarm`]).
+    #[serde(default)]
+    pub swarm: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Plan {
@@ -498,6 +515,17 @@ fn replay_families_parallel<T: Target>(
 
 /// `spock walk --json`: a seeded random walk through `model`, as inputs.
 pub fn walk(spec: &Path, model: &str, seed: u64, steps: u32) -> Result<Vec<Input>, String> {
+    walk_weighted(spec, model, seed, steps, &[])
+}
+
+/// `walk` with `spock walk --weight ACTION=N` for each of `weights`.
+pub fn walk_weighted(
+    spec: &Path,
+    model: &str,
+    seed: u64,
+    steps: u32,
+    weights: &[(String, u32)],
+) -> Result<Vec<Input>, String> {
     let out = Command::new(crate::spock())
         .args([
             "walk",
@@ -508,6 +536,7 @@ pub fn walk(spec: &Path, model: &str, seed: u64, steps: u32) -> Result<Vec<Input
             &seed.to_string(),
         ])
         .args(["--steps", &steps.to_string()])
+        .args(weights.iter().flat_map(|(a, n)| ["--weight".to_string(), format!("{a}={n}")]))
         .arg(spec)
         .output()
         .map_err(|e| format!("running spock walk: {e}"))?;
@@ -525,6 +554,58 @@ pub fn walk_seed(seed: u64, k: u32) -> u64 {
     seed * 1_000_000 + u64::from(k)
 }
 
+/// The most walks one seed may take (conformance-testbed's harness, run 3c).
+pub const MAX_WALKS: u32 = 999;
+
+/// SplitMix64, as conformance-testbed's harness (run 3c).
+pub struct SplitMix64(pub u64);
+
+impl SplitMix64 {
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    pub fn draw(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// One S60 walk's weights and length, from its walk seed (conformance-testbed's
+/// `harness::eval::swarm`, eval/RULE.md v4 item 4).
+pub fn swarm(actions: &[String], walk_seed: u64) -> (Vec<(String, u32)>, u32) {
+    let mut rng = SplitMix64(walk_seed);
+    let mask: Vec<bool> = loop {
+        let m: Vec<bool> = actions.iter().map(|_| rng.draw() < 0.5).collect();
+        if m.iter().any(|&b| b) {
+            break m;
+        }
+    };
+    let weights = actions
+        .iter()
+        .zip(&mask)
+        .map(|(a, &in_)| {
+            let w = if in_ { 16f64.powf(rng.draw()).round() as u32 } else { 0 };
+            (a.clone(), w)
+        })
+        .collect();
+    let steps = 30 + (271.0 * rng.draw()).floor() as u32;
+    (weights, steps)
+}
+
+/// The inputs of one walk of `plan`'s arm.
+fn walk_inputs<T: Target>(s: &Subject<T>, plan: &Plan, walk_seed: u64) -> Result<Vec<Input>, String> {
+    if plan.swarm.is_empty() {
+        walk_weighted(&s.spec, s.walk_model, walk_seed, plan.steps, &plan.weights)
+    } else {
+        let (weights, steps) = swarm(&plan.swarm, walk_seed);
+        walk_weighted(&s.spec, s.walk_model, walk_seed, steps, &weights)
+    }
+}
+
 /// Walks seed `seed` up to `limit` walks, stopping at the first that kills.
 fn walk_seed_run<T: Target>(
     s: &Subject<T>,
@@ -535,10 +616,10 @@ fn walk_seed_run<T: Target>(
 ) {
     // Probes already checked from a state: a pass there is a pass in any walk of this seed.
     let mut seen = HashSet::new();
-    for k in 0..limit {
+    for k in 0..limit.min(MAX_WALKS) {
         let started = Instant::now();
         let walk_seed = walk_seed(seed, k);
-        let outcome = match walk(&s.spec, s.walk_model, walk_seed, plan.steps) {
+        let outcome = match walk_inputs(s, plan, walk_seed) {
             Err(message) => Outcome::Error { message },
             Ok(inputs) => {
                 let w = Witness {
@@ -575,7 +656,7 @@ fn plain_seed_run<T: Target>(
 ) {
     for k in 0..plan.walks {
         let walk_seed = walk_seed(seed, k);
-        let outcome = match walk(&s.spec, s.walk_model, walk_seed, plan.steps) {
+        let outcome = match walk_inputs(s, plan, walk_seed) {
             Err(message) => Outcome::Error { message },
             Ok(inputs) => {
                 let w = Witness {
@@ -686,7 +767,7 @@ pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
         .map(|(_, n)| *n)
         .max()
         .unwrap_or(0);
-    let limit = plan.walks + extra;
+    let limit = plan.walk_limit.unwrap_or(plan.walks + extra);
     // Seeds are independent. `measure` walks them one at a time, so each walk's time is its
     // own; `mutant` only needs verdicts, so it walks them on every core.
     let threads = match plan.mode {
@@ -704,7 +785,7 @@ pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
                         break;
                     };
                     walk_seed_run(s, plan, seed, limit, &sink);
-                    if plan.mode == Mode::Mutant {
+                    if plan.mode == Mode::Mutant && plan.plain {
                         plain_seed_run(s, plan, seed, &sink);
                     }
                 }
