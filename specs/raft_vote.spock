@@ -116,7 +116,7 @@ impl State {
     // A candidate with votes from a quorum in its term becomes leader.
     action become_leader(self, i: Server) -> State {
         require self.role[i] == Candidate;
-        require any q in QUORUMS {
+        require exists q in QUORUMS {
             all s in q { s == i || Granted { from: s, to: i, term: self.term[i] } in self.granted }
         };
         Self { ..self, role: self.role.update(i, Leader), lead: self.lead.update(i, Some(i)) }
