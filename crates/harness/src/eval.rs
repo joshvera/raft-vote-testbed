@@ -625,7 +625,9 @@ pub fn run<T: Target>(s: &Subject<T>, plan: &Plan) {
                             Some(f)
                         }
                         Err(message) => {
-                            sink.emit(json!({"kind": "family", "family": family, "error": message}));
+                            sink.emit(
+                                json!({"kind": "family", "family": family, "error": message}),
+                            );
                             None
                         }
                     };

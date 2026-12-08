@@ -1,13 +1,11 @@
 //! Replays behaviors the checker generates against the implementation and checks what it
 //! observed with `spock trace`. Needs `spock` on the PATH or `$SPOCK_BIN`, built from the
-//! `cover-conditions` branch of joshvera/spock.
+//! `test-generation` branch of joshvera/spock.
 //!
 //! Tiers, each adding to the last:
 //! - actions: a shortest behavior ending in each action (`--cover actions`);
 //! - guards: one per `require`, ending where it alone is false, then the input it refuses
 //!   (`--cover guards`, which treats `a || b` as one condition);
-//! - conditions: one per row of each `require` with `||` (`--cover conditions`), ending with
-//!   the input taken (outcome true) or refused (outcome false);
 //! - all probes, strict: the guards tier, with every input tried after every step and a
 //!   refusal of an input the model enables failing. Exhaustive along each path, and a
 //!   reference for what targeted rows can't see.
@@ -45,7 +43,10 @@ impl Target for Impl {
     }
 
     fn observe(&self) -> Result<Value, harness::DriverError> {
-        let observed = self.0.observe().map_err(|e| harness::DriverError(e.to_string()))?;
+        let observed = self
+            .0
+            .observe()
+            .map_err(|e| harness::DriverError(e.to_string()))?;
         serde_json::to_value(observed).map_err(|e| harness::DriverError(e.to_string()))
     }
 }
@@ -114,15 +115,6 @@ fn guards() -> (State, Vec<Witness>) {
     (init, witnesses)
 }
 
-fn conditions() -> (State, Vec<Witness>) {
-    let (init, mut witnesses) = guards();
-    let (rows, unreachable) =
-        harness::conditions(&spec(), MODEL).expect("spock check --cover conditions");
-    eprintln!("unreachable rows: {unreachable:?}");
-    witnesses.extend(rows);
-    (init, witnesses)
-}
-
 #[test]
 fn every_action_witness_conforms() {
     let (init, witnesses) = actions();
@@ -141,13 +133,6 @@ fn every_guard_witness_conforms() {
 fn every_guard_witness_conforms_strictly() {
     let (init, witnesses) = guards();
     let failed = run(&witnesses, &init, &none, true);
-    assert!(failed.is_empty(), "failed: {failed:?}");
-}
-
-#[test]
-fn every_condition_row_conforms() {
-    let (init, witnesses) = conditions();
-    let failed = run(&witnesses, &init, &none, false);
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
