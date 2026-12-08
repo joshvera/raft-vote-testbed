@@ -2,8 +2,8 @@
 //! observed with `spock trace`. Needs `spock` on the PATH or `$SPOCK_BIN`, built from the
 //! `test-generation` branch of joshvera/spock.
 //!
-//! Tiers, each adding to the last:
-//! - actions: a shortest behavior ending in each action (`--cover actions`);
+//! Tiers, each adding to the last (action goals, `--cover actions`, left spock's trunk on
+//! Dec 8; branch `exp/actions`):
 //! - guards: one per `require`, ending where it alone is false, then the input it refuses
 //!   (`--cover guards`, which treats `a || b` as one condition);
 //! - all probes, strict: the guards tier, with every input tried after every step and a
@@ -98,28 +98,21 @@ fn run(
     failed
 }
 
-fn actions() -> (State, Vec<Witness>) {
-    let cover = harness::cover(&spec(), MODEL).expect("spock check --cover actions");
-    assert!(
-        cover.unreachable.is_empty(),
-        "unreachable: {:?}",
-        cover.unreachable
-    );
-    let init: State = serde_json::from_value(cover.init.clone()).expect("an initial state");
-    (init, cover.witnesses)
+fn init() -> State {
+    serde_json::from_value(harness::init(&spec(), MODEL).expect("spock walk --steps 0"))
+        .expect("an initial state")
 }
 
 fn guards() -> (State, Vec<Witness>) {
-    let (init, mut witnesses) = actions();
-    witnesses.extend(harness::guards(&spec(), MODEL).expect("spock check --cover guards"));
-    (init, witnesses)
+    let witnesses = harness::guards(&spec(), MODEL).expect("spock check --cover guards");
+    (init(), witnesses)
 }
 
+/// The model takes every action (the search behind `--cover guards` reaches each one).
 #[test]
-fn every_action_witness_conforms() {
-    let (init, witnesses) = actions();
-    let failed = run(&witnesses, &init, &none, false);
-    assert!(failed.is_empty(), "failed: {failed:?}");
+fn every_action_is_reachable() {
+    let unreachable = harness::unreachable(&spec(), MODEL).expect("spock check --cover guards");
+    assert!(unreachable.is_empty(), "unreachable: {unreachable:?}");
 }
 
 #[test]

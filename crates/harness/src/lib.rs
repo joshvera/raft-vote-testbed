@@ -1,4 +1,4 @@
-//! The closed loop: `spock check --cover actions` gives a shortest behavior for each action,
+//! The closed loop: `spock check --cover guards` gives a behavior for each guard goal,
 //! a driver replays only its inputs (action and arguments) against the implementation and
 //! observes the implementation's real state after each step, and `spock trace` checks the
 //! observed run against the model. Predicted states are never copied into the observation.
@@ -102,8 +102,44 @@ pub struct Cover {
     pub hidden: Option<Vec<String>>,
 }
 
+/// The model's initial state, from a walk of no steps (`spock walk --steps 0`): it only
+/// configures a driver; tests still observe the implementation's own initial state.
+pub fn init(spec: &Path, model: &str) -> Result<Value, String> {
+    let out = Command::new(spock())
+        .args([
+            "walk", "--json", "--seed", "0", "--steps", "0", "--model", model,
+        ])
+        .arg(spec)
+        .output()
+        .map_err(|e| format!("running {}: {e}", spock().display()))?;
+    let report: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+        format!(
+            "spock walk printed no JSON ({e}): {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })?;
+    let state = &report["trace"][0]["state"];
+    if state.is_null() {
+        return Err(format!("no initial state in {report}"));
+    }
+    Ok(state.clone())
+}
+
+/// The actions no behavior of `model` takes: `--cover guards` runs the search, and its
+/// report lists them.
+pub fn unreachable(spec: &Path, model: &str) -> Result<Vec<String>, String> {
+    let report = check_json(spec, model, &["--cover", "guards"])?;
+    Ok(report["coverage"]["unreachable"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str().map(str::to_string))
+        .collect())
+}
+
 /// Runs `spock check --cover actions --json` and keeps each witness's inputs, dropping the
-/// states the model predicts.
+/// states the model predicts. Only the eval reads it, with the spock build its rule pins:
+/// the fork's trunk dropped action goals on Dec 8 (branch `exp/actions`).
 pub fn cover(spec: &Path, model: &str) -> Result<Cover, String> {
     let report = check_json(spec, model, &["--cover", "actions"])?;
     let coverage = report
@@ -314,7 +350,7 @@ pub trait Target: Clone {
 pub fn strict_allowed(spec: &Path, model: &str) -> Result<(), String> {
     // The model's hidden actions don't depend on the search, so stop it at once: a model
     // too big to search in full (or one past its types' bounds) still answers.
-    let report = check_json(spec, model, &["--cover", "actions", "--max-distinct", "1"])?;
+    let report = check_json(spec, model, &["--cover", "guards", "--max-distinct", "1"])?;
     let hidden = report
         .get("coverage")
         .and_then(|c| c.get("hidden"))
@@ -326,7 +362,7 @@ pub fn strict_allowed(spec: &Path, model: &str) -> Result<(), String> {
             .collect::<Vec<_>>()
     }) {
         None => Err(format!(
-            "strict mode needs `spock check --cover actions` to list the model's hidden \
+            "strict mode needs `spock check --cover guards` to list the model's hidden \
              actions, and {} doesn't; use a newer test-generation build",
             spock().display()
         )),

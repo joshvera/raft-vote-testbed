@@ -101,7 +101,6 @@ fn root() -> PathBuf {
 
 /// The replay tests, one per tier of generated behaviors.
 const TIERS: &[(&str, &str)] = &[
-    ("actions", "every_action_witness_conforms"),
     ("guards", "every_guard_witness_conforms"),
     ("guards strict", "every_guard_witness_conforms_strictly"),
     (

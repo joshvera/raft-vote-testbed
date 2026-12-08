@@ -24,10 +24,14 @@ implementation and observes its real state, and `spock trace` checks the observe
 
 | tier | behaviors |
 |---|---|
-| actions | a shortest behavior ending in each action (`--cover actions`) |
-| guards | + one per `require`, ending where it alone is false, then the input it refuses (`--cover requires`, which takes `a \|\| b` as one condition) |
+| guards | one per `require`, ending where it alone is false, then the input it refuses (`--cover guards`, which takes `a \|\| b` as one condition) |
 | guards strict | the same, and a refused input the model enables fails |
 | all probes strict | guards strict, with every input tried after every step: exhaustive along each path, a reference |
+
+The `actions` tier (`--cover actions`: a shortest behavior ending in each action) left
+Spock's trunk on Dec 8, 2026: in the eval's addendum (conformance-testbed `eval/RULE.md`
+item 18) action goals failed the detection-delay bar without the hints target. The
+`actions` column below ran before that; the family is on spock branch `exp/actions`.
 
 The `+ condition rows` tier (`--cover conditions`: for each `require` with `||`, and each
 quantifier body of several conditions, Robin's-Rule N+1 rows plus MUMCUT's points) left
