@@ -4,6 +4,7 @@
 //! observed run against the model. Predicted states are never copied into the observation.
 
 pub mod eval;
+mod session;
 
 use std::fmt;
 use std::io::Write;
@@ -392,6 +393,7 @@ pub fn replay<T: Target>(
         strict_allowed(spec, model)?;
     }
     let mut run = Run::new(&target.observe()?);
+    let mut checker = session::Checker::new(spec, model)?;
     let mut probe = |target: &T, run: &Run, probes: &[Input]| -> Result<Option<Verdict>, String> {
         let before = target.observe()?;
         for input in probes {
@@ -417,9 +419,7 @@ pub fn replay<T: Target>(
                     // line with the action and arguments and no state asks just that, as
                     // `spock trace` reads a field left out as unknown.
                     if strict {
-                        let mut asked = run.clone();
-                        asked.step(input, &serde_json::json!({}));
-                        match ask(spec, model, &asked)? {
+                        match checker.refused(run, input)? {
                             Asked::Refuses => {}
                             Asked::Enables => {
                                 return Ok(Some(Verdict::Fail(format!(
@@ -437,9 +437,7 @@ pub fn replay<T: Target>(
                     continue;
                 }
             }
-            let mut probed = run.clone();
-            probed.step(input, &t.observe()?);
-            if let Verdict::Fail(why) = check(spec, model, &probed)? {
+            if let Verdict::Fail(why) = checker.taken(run, input, &t.observe()?)? {
                 let at = run.lines.len() - 1;
                 return Ok(Some(Verdict::Fail(format!(
                     "took {} {} after step {at}, which the model refuses: {why}",
@@ -476,11 +474,12 @@ pub fn replay<T: Target>(
     if let Some(fail) = probe(&target, &run, witness.probe.as_slice())? {
         return Ok(fail);
     }
-    check(spec, model, &run)
+    drop(probe);
+    checker.whole(&run)
 }
 
 /// What the model says of a refused input, asked as a run's last line with no state.
-enum Asked {
+pub(crate) enum Asked {
     /// A step matches the line, even one that then breaks an invariant.
     Enables,
     /// No step matches it.
@@ -489,7 +488,7 @@ enum Asked {
     PrefixFails(String),
 }
 
-fn ask(spec: &Path, model: &str, asked: &Run) -> Result<Asked, String> {
+pub(crate) fn ask(spec: &Path, model: &str, asked: &Run) -> Result<Asked, String> {
     let mut child = Command::new(spock())
         .args(["trace", "--require-all-fields", "--json", "--model", model])
         .arg(spec)
