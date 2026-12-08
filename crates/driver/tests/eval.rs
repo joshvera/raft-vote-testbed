@@ -31,7 +31,10 @@ impl Target for Impl {
     }
 
     fn observe(&self) -> Result<Value, harness::DriverError> {
-        let observed = self.0.observe().map_err(|e| harness::DriverError(e.to_string()))?;
+        let observed = self
+            .0
+            .observe()
+            .map_err(|e| harness::DriverError(e.to_string()))?;
         serde_json::to_value(observed).map_err(|e| harness::DriverError(e.to_string()))
     }
 }

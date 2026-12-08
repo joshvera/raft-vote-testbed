@@ -27,10 +27,15 @@ implementation and observes its real state, and `spock trace` checks the observe
 | actions | a shortest behavior ending in each action (`--cover actions`) |
 | guards | + one per `require`, ending where it alone is false, then the input it refuses (`--cover requires`, which takes `a \|\| b` as one condition) |
 | guards strict | the same, and a refused input the model enables fails |
-| + condition rows | guards, plus `--cover conditions`: for each `require` with `\|\|`, and each quantifier body of several conditions, Robin's-Rule N+1 rows plus MUMCUT's points, each ending in an input the implementation must take (require true) or refuse (require false) |
 | all probes strict | guards strict, with every input tried after every step: exhaustive along each path, a reference |
 
-`--cover conditions` on this spec gives these N+1 rows for the two rules, all reachable (plus one MUMCUT row each and the quantifier-body rows, below):
+The `+ condition rows` tier (`--cover conditions`: for each `require` with `||`, and each
+quantifier body of several conditions, Robin's-Rule N+1 rows plus MUMCUT's points) left
+Spock's trunk on Dec 8, 2026: the pre-registered eval 3c (conformance-testbed `RULE.md` v4),
+with this spec as a deciding target, found the family failed its bar. The tier and the
+results below are kept as they ran: branch `exp/conditions` here and in joshvera/spock.
+
+`--cover conditions` on this spec gave these N+1 rows for the two rules, all reachable (plus one MUMCUT row each and the quantifier-body rows, below):
 
     grant_vote require 4 (vote == Some(m.from) || (vote == None && lead == None)):
       row 1 TFT -> T  re-request from the candidate it voted for: grant
@@ -45,7 +50,8 @@ implementation and observes its real state, and `spock trace` checks the observe
 
 ## Results
 
-`SPOCK_BIN=../spock/target/release/spock cargo xtask mutants`:
+`SPOCK_BIN=../spock/target/release/spock cargo xtask mutants` at `exp/conditions` (on the
+trunk the table is the same without the `+ condition rows` column):
 
 | mutant | bug | actions | guards | guards strict | + condition rows | all probes strict |
 |---|---|---|---|---|---|---|
@@ -87,7 +93,7 @@ Two bugs needed more than the N+1 MC/DC rows:
 
 ## Running
 
-Needs `spock` from the `cover-conditions` branch of
+Needs `spock` from the `test-generation` branch of
 [joshvera/spock](https://github.com/joshvera/spock), on the `PATH` or as `$SPOCK_BIN`:
 
     SPOCK_BIN=../spock/target/release/spock cargo test

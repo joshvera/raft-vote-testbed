@@ -104,7 +104,6 @@ const TIERS: &[(&str, &str)] = &[
     ("actions", "every_action_witness_conforms"),
     ("guards", "every_guard_witness_conforms"),
     ("guards strict", "every_guard_witness_conforms_strictly"),
-    ("+ condition rows", "every_condition_row_conforms"),
     (
         "all probes strict",
         "every_guard_witness_conforms_strictly_under_all_probes",
