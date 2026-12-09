@@ -111,7 +111,7 @@ impl Action {
 }
 
 /// Each step action's arguments over their finite domains, the first varying slowest.
-const INPUTS: &str = r#"[["State::campaign",[["s1","s2","s3"]]],["State::become_leader",[["s1","s2","s3"]]],["State::client_request",[["s1","s2","s3"]]],["State::replicate",[["s1","s2","s3"],["s1","s2","s3"]]]]"#;
+const INPUTS: &str = r#"[["State::campaign",[["s1","s2","s3","s4","s5"]]],["State::become_leader",[["s1","s2","s3","s4","s5"]]],["State::client_request",[["s1","s2","s3","s4","s5"]]],["State::replicate",[["s1","s2","s3","s4","s5"],["s1","s2","s3","s4","s5"]]]]"#;
 
 /// Step actions `Action::all()` leaves out, and why.
 pub const OMITTED: &[(&str, &str)] = &[("State::observe_term", "an Int argument has no finite list of values"), ("State::grant_vote", "an Int argument has no finite list of values")];
@@ -206,6 +206,10 @@ pub enum Server {
     S2,
     #[serde(rename = "s3")]
     S3,
+    #[serde(rename = "s4")]
+    S4,
+    #[serde(rename = "s5")]
+    S5,
 }
 
 /// `Role`

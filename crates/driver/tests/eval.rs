@@ -10,8 +10,9 @@ use raft_driver::Cluster;
 use raft_driver::generated::{Action, Driver, State, dispatch};
 use serde_json::{Value, json};
 
+/// The model the tier runs on unless the plan names another (eval/sizes/PREREG.md in
+/// conformance-testbed: `model` for the initial state, `walk_model` for walks and replays).
 const MODEL: &str = "three";
-const SERVERS: [&str; 3] = ["s1", "s2", "s3"];
 
 #[derive(Clone)]
 struct Impl(Cluster);
@@ -36,19 +37,19 @@ impl Target for Impl {
     }
 }
 
-/// Every input in an observed state, as `tests/replay.rs` probes: each action for each server,
-/// delivering each request sent so far.
-fn every_input(observed: &Value) -> Vec<Input> {
+/// Every input in an observed state, as `tests/replay.rs` probes: each action for each of the
+/// model's `servers`, delivering each request sent so far.
+fn every_input(servers: &[String], observed: &Value) -> Vec<Input> {
     let input = |action: &str, args: Value| Input {
         action: format!("State::{action}"),
         args,
     };
     let mut all = vec![];
-    for i in SERVERS {
+    for i in servers {
         all.push(input("campaign", json!([i])));
         all.push(input("become_leader", json!([i])));
         all.push(input("client_request", json!([i])));
-        for l in SERVERS {
+        for l in servers {
             all.push(input("replicate", json!([l, i])));
         }
         for m in observed["requests"].as_array().into_iter().flatten() {
@@ -67,14 +68,27 @@ fn root() -> PathBuf {
 #[ignore = "cargo xtask eval runs it"]
 fn eval() {
     let spec = root().join("specs/raft_vote.spock");
-    let cover = harness::cover(&spec, MODEL).expect("spock check --cover actions");
+    let raw: Value = serde_json::from_str(
+        &std::fs::read_to_string(root().join("eval-plan.json")).expect("read eval-plan.json"),
+    )
+    .expect("eval-plan.json is JSON");
+    let init_model = raw["model"].as_str().unwrap_or(MODEL);
+    let walk_model = raw["walk_model"].as_str().unwrap_or(MODEL);
+    let cover = harness::cover(&spec, init_model).expect("spock check --cover actions");
+    let servers: Vec<String> = cover.init["term"]
+        .as_array()
+        .expect("term is a map")
+        .iter()
+        .map(|kv| kv[0].as_str().expect("a server").to_string())
+        .collect();
     let init: State = serde_json::from_value(cover.init).expect("an initial state");
     let make = || Impl(Cluster::init(&init).expect("start the implementation"));
+    let probes = move |observed: &Value| every_input(&servers, observed);
     let subject = Subject {
         spec,
-        model: MODEL,
-        walk_model: MODEL,
-        probes: &every_input,
+        model: walk_model,
+        walk_model,
+        probes: &probes,
         make: &make,
         cover_args: &[],
     };

@@ -183,3 +183,47 @@ model three {
     invariants = [State::election_safety, State::one_vote_per_term];
     deadlock = false;
 }
+
+// Model sizes (conformance-testbed eval/sizes/PREREG.md): majority quorums of 1, 2, 4 and 5
+// servers, with `three`'s bounds. `five` is the model the driver's types are generated from.
+model one {
+    ..three;
+    type Server = {s1};
+    const QUORUMS = {{s1}};
+}
+
+model two {
+    ..three;
+    type Server = {s1, s2};
+    const QUORUMS = {{s1, s2}};
+}
+
+model four {
+    ..three;
+    type Server = {s1, s2, s3, s4};
+    const QUORUMS = {{s1, s2, s3}, {s1, s2, s4}, {s1, s3, s4}, {s2, s3, s4}};
+}
+
+model five {
+    ..three;
+    type Server = {s1, s2, s3, s4, s5};
+    const QUORUMS = {
+        {s1, s2, s3}, {s1, s2, s4}, {s1, s2, s5}, {s1, s3, s4}, {s1, s3, s5},
+        {s1, s4, s5}, {s2, s3, s4}, {s2, s3, s5}, {s2, s4, s5}, {s3, s4, s5}
+    };
+}
+
+// The initial states of `four` and `five` (the same: init reads no bound), as models small
+// enough for `spock check --cover actions` (one term, so some action is reachable and the
+// report has an initial state); walks run on `four` and `five`.
+model four_init {
+    ..four;
+    const MAX_TERM = 1;
+    const MAX_LOG = 0;
+}
+
+model five_init {
+    ..five;
+    const MAX_TERM = 1;
+    const MAX_LOG = 0;
+}

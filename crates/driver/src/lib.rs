@@ -1,7 +1,8 @@
-//! A driver for the `raft` crate against `specs/raft_vote.spock`'s model `three`.
+//! A driver for the `raft` crate against `specs/raft_vote.spock`'s models of 1 to 5 servers
+//! (`three` is the one the tests use).
 //!
-//! `generated.rs` is `spock types specs/raft_vote.spock --model three --lang rust` (a test
-//! checks it is current). The driver plays the network: it holds every vote request and vote
+//! `generated.rs` is `spock types specs/raft_vote.spock --model five --lang rust` (a test
+//! checks it is current), so its types name every server any model has. The driver plays the network: it holds every vote request and vote
 //! ever sent and delivers the one each step names. It observes the nodes by asking them, never
 //! from the model. It also enforces the model's bounds, which are the test's, not Raft's: no
 //! term past `MAX_TERM` and no log past `MAX_LOG`.

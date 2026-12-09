@@ -161,7 +161,7 @@ fn every_guard_witness_conforms_strictly_under_all_probes() {
 #[test]
 fn generated_code_is_current() {
     let out = std::process::Command::new(harness::spock())
-        .args(["types", "--lang", "rust", "--model", MODEL])
+        .args(["types", "--lang", "rust", "--model", "five"])
         .arg(spec())
         .output()
         .expect("run spock types");
